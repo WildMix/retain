@@ -84,6 +84,7 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("Evidence: cache.py@e3b1", result)
         self.assertNotIn("\nRelationship: example", result)
         full = server.search("old", str(self.root), view="full")
+        self.assertIn("--- matched historical text below ---", full)
         self.assertIn("Evidence: cache.py@e3b1 Relationship: example", full.partition("--- matched historical text")[0])
         before = self.r.hget(store.META_KEY, "revision")
         with self.assertRaisesRegex(ValueError, "500"):

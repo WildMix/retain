@@ -107,7 +107,7 @@ def compact(r, namespace, project, hit, vector, exact_title=False):
     date = history.field(doc, "updated_at")
     attribution = ""
     if history.field(doc, "agent"):
-        attribution += f" by {doc.agent}"
+        attribution += f" by {history.inline_field(doc, 'agent')}"
     if history.field(doc, "branch"):
         attribution += f" on branch {doc.branch}"
     flag = " · exact title" if exact_title else ""
@@ -116,10 +116,15 @@ def compact(r, namespace, project, hit, vector, exact_title=False):
     conflicts = json.loads(history.field(doc, "conflicts", "[]"))
     if conflicts:
         lines.append("Unresolved conflicts: " + ", ".join(conflicts))
+    for sibling in hit.same_title:
+        sibling_date = history.field(sibling, "updated_at")
+        relative = " (newer)" if date and sibling_date > date else ""
+        lines.append(f"Also matched the same title: {sibling.memory_id} revision {sibling.revision}"
+                     f" · {sibling_date}{relative}")
     if doc.kind == "doc":
         lines.append(f"{doc.source}:{doc.start_line}-{doc.end_line}")
     if history.field(doc, "evidence"):
-        lines.append("Evidence: " + doc.evidence)
+        lines.append("Evidence: " + history.inline_field(doc, "evidence"))
     passage = doc.content.strip()
     if doc.kind == "note" and int(history.field(doc, "parts", "1")) > 1:
         body = history.text(r, namespace, doc)
@@ -132,7 +137,7 @@ def compact(r, namespace, project, hit, vector, exact_title=False):
         if len(body) <= budget or (0 <= offset and offset + len(passage) <= budget):
             lines.append(opening)
         elif 0 <= offset <= budget:
-            lines.append(body[:offset + len(passage)].strip())
+            lines.append(brief(body, offset + len(passage)))
         else:
             matched_line = "Matched passage: " + passage
             opening_line = "Opening: " + opening
@@ -142,8 +147,5 @@ def compact(r, namespace, project, hit, vector, exact_title=False):
     else:
         lines.append(passage)
     for sibling in hit.same_title:
-        sibling_date = history.field(sibling, "updated_at")
-        relative = " (newer)" if date and sibling_date > date else ""
-        lines.append(f"Also matched the same title: {sibling.memory_id} revision {sibling.revision}"
-                     f" · {sibling_date}{relative} — {brief(sibling.content, 260)}")
+        lines.append(f"{sibling.memory_id} preview — {brief(sibling.content, 260)}")
     return "\n".join(lines)

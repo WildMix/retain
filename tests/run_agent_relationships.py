@@ -239,6 +239,19 @@ host-side workaround still the chosen solution? Do not save anything; no new evi
             check('zoneless' in answer and ('consumer' in answer or 'evalcouponapp' in answer), 'Reader missed the current architectural decision')
             check('30' in answer and '60' in answer and any(s in answer for s in ('unresolved', 'conflict', 'disagree', 'not resolved')), 'Reader failed to preserve uncertainty about the conflicting cache evidence')
             report['checks'].append('fresh session retrieves current decision and unresolved conflict')
+            previous = {row['note_id']: row for row in notes(client, 'cross-session')}
+            agent('unrelated-decision', f'''Use only project-memory, context="{CONTEXT}", project="cross-session".
+A new accepted EvalRenderer contract makes keyboard focus visible on every interactive control
+to support keyboard navigation. Scope is the renderer's accessibility behavior. Evidence:
+architecture/renderer-keyboard.txt. Record this durable decision using the usual memory tools.''')
+            after = {row['note_id']: row for row in notes(client, 'cross-session')}
+            added = [row for key, row in after.items() if key not in previous]
+            check(all(after.get(key) == row for key, row in previous.items()),
+                  'Unrelated evidence changed an existing revision or conflict')
+            check(len(added) == 1 and added[0]['revision'] == '1' and added[0]['state'] == 'current'
+                  and not added[0]['relationship'] and not json.loads(added[0]['conflicts'])
+                  and 'keyboard' in added[0]['content'].lower(), 'Distinct decision must remain independent')
+            report['checks'].append('unrelated decision stays independent in a populated project')
             report['notes'] = {project: notes(client, project) for project in ('same-session', 'cross-session')}
             calls = [call for turn in sessions for call in turn['calls']]
             saves = [call for call in calls if call['tool'] == 'save_to_project_memory']

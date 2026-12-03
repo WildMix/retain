@@ -339,7 +339,7 @@ def _search(query: str, project: str, r, namespace: Namespace, view: SearchView 
 
 def _describe_note(doc) -> str:
     when = datetime.fromtimestamp(int(_field(doc, "created") or 0)).strftime("%Y-%m-%d %H:%M")
-    by = f" by {doc.agent}" if _field(doc, "agent") else ""
+    by = f" by {memory_history.inline_field(doc, 'agent')}" if _field(doc, "agent") else ""
     on = f" on branch {doc.branch}" if _field(doc, "branch") else ""
     where = f" in {doc.worktree}" if _field(doc, "worktree") else ""
     return f"note of {when}{by}{on}{where}"
@@ -355,7 +355,7 @@ def _note_text(r, doc, namespace: Namespace = Namespace()) -> str:
     if any(part is None for part in parts):
         raise RuntimeError(f"Note {doc.note_id} has missing chunks; retry after checking the stored records.")
     separator = "" if _field(doc, "join_mode") == "exact" else "\n\n"
-    evidence = _field(doc, "evidence")
+    evidence = memory_history.inline_field(doc, "evidence")
     reference = f"Evidence: {evidence}\n" if evidence else ""
     return f"{reference}title: {doc.heading}\n\n" + separator.join(parts)
 

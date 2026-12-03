@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from memory_cli import bounded
 import memory_results as results
 
 
@@ -55,6 +56,17 @@ class PresentationTests(unittest.TestCase):
         b = note("n-b", "Release", prefix + "Every developer may stage a frontend deployment. "
                  + " ".join(f"stage{i}" for i in range(50)))
         self.assertEqual(len(results.select_hits([a, b], "compact", 3, "release")), 2)
+
+    def test_limited_cli_preserves_newer_same_title_pointer_ahead_of_long_text(self):
+        passage = "Workers read the current lease before each operation."
+        primary = note("n-primary", "Lease", passage, parts="5", updated_at="2026-10-10")
+        newer = note("n-newer", "Lease", passage + " Also check the region.", updated_at="2026-10-12")
+        hit = results.Hit([primary], same_title=[newer])
+        body = "Long background. " * 120 + passage
+        with patch.object(results.history, "text", return_value=body):
+            entry = results.compact(None, None, "demo", hit, b"")
+        text = "Local results\n\n[1] first " + "x" * 1400 + "\n\n---\n\n[2] " + entry
+        self.assertIn("n-newer revision 1 · 2026-10-12 (newer)", bounded(text, 1500))
 
     def test_newer_same_title_copy_is_labeled_and_attributed(self):
         a = note("n-a", "Deployment", "Only the on-call engineer may approve production changes. Route to A.",

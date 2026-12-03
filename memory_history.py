@@ -31,6 +31,11 @@ def field(doc, name, default=""):
     return getattr(doc, name, "") or default
 
 
+def inline_field(doc, name):
+    """Render a provenance value on one line even when an older writer supplied newlines."""
+    return " ".join(field(doc, name).split())
+
+
 def identity(doc):
     if field(doc, "memory_id"):
         return doc.memory_id
@@ -299,7 +304,7 @@ def history(r, namespace, project, memory_id, before_revision=0, limit=5):
         doc = docs[0]
         revision = int(doc.revision)
         versions.append(f"Revision {revision} ({doc.state}), {field(doc, 'updated_at')}; "
-                        f"source: {field(doc, 'source', 'unknown')}; author: {field(doc, 'agent', 'unknown')}\n"
+                        f"source: {field(doc, 'source', 'unknown')}; author: {inline_field(doc, 'agent') or 'unknown'}\n"
                         f"{relationship_description(doc)}{field(doc, 'heading')}\n\n"
                         f"{bounded_text(text(r, namespace, doc))}")
         query = scope(project, memory_id) + f" @revision:[-inf ({revision}]"
@@ -310,7 +315,7 @@ def history(r, namespace, project, memory_id, before_revision=0, limit=5):
 
 
 def relationship_description(doc):
-    reference = field(doc, "evidence")
+    reference = inline_field(doc, "evidence")
     details = f"Evidence: {reference}\n" if reference else ""
     if field(doc, "relationship"):
         details += (f"Relationship: {doc.relationship} {doc.related_memory_id}, "
