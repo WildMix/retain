@@ -81,6 +81,16 @@ class SelectionTests(unittest.TestCase):
             'project': 'sample', 'relationship': 'supersedes', 'related_memory_id': 'n-other-author',
             'expected_revision': 2}))
 
+    def test_candidate_search_and_revision_evidence_are_forwarded(self):
+        for argv, field, value in [
+            (['search', '--view', 'save_candidates', 'queue'], 'view', 'save_candidates'),
+            (['save', 'Queue rule', '--evidence', 'queue.md@abc'], 'evidence', 'queue.md@abc'),
+        ]:
+            with patch('sys.argv', ['memory', *argv]), patch('sys.stdin', io.StringIO('Queue rule.')), \
+                    patch.object(cli.anyio, 'run', return_value='ok') as run, contextlib.redirect_stdout(io.StringIO()):
+                cli.main()
+            self.assertEqual(run.call_args.args[2][field], value)
+
     def test_history_defaults_to_complete_latest_note(self):
         with patch('sys.argv', ['memory', 'history', 'n-other-author', '-c', 'projects', '-p', 'sample']), \
                 patch.object(cli.anyio, 'run', return_value='full note') as run, contextlib.redirect_stdout(io.StringIO()):

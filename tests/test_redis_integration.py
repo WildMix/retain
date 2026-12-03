@@ -58,7 +58,7 @@ class RedisTests(unittest.TestCase):
     def test_long_note_is_reconstructed_exactly(self):
         content = "x=1; " * 170 + "\n\nCritical constraint: expired sessions must be rejected."
         self.save(content)
-        result = server.search("expired sessions", str(self.root))
+        result = server.search("expired sessions", str(self.root), view="full")
         self.assertIn("title: Decision\n\n" + content, result)
         self.assertIn('Nothing in the memory', server.search("decision", str(self.root / "unrelated")))
 
@@ -269,7 +269,8 @@ class RedisTests(unittest.TestCase):
                 quiet_rebuild(self.r)
             return original(*args)
         with patch.object(server, "_note_text", side_effect=read_after_rebuild):
-            self.assertIn("lasting storage decision", server.search("decision", str(self.root)))
+            self.assertIn("lasting storage decision", server.search("decision", str(self.root), view="full"))
+        self.assertTrue(switched)
 
     def test_rebuild_detects_concurrent_save(self):
         self.save()
@@ -295,7 +296,7 @@ class RedisTests(unittest.TestCase):
         quiet_rebuild(self.r)
         first = store.namespace_of(self.r)
         self.assertTrue(first.generation)
-        self.assertIn(body, server.search("decision", str(self.root)))
+        self.assertIn(body, server.search("decision", str(self.root), view="full"))
         self.assertEqual(self.r.ft(store.INDEX_NAME).info()["index_name"], first.index)
         quiet_rebuild(self.r)
         second = store.namespace_of(self.r)
@@ -363,9 +364,9 @@ class RealModelTests(unittest.TestCase):
                 text = store.embedding_text("note", "", "Authentication decision", piece)
                 self.assertLessEqual(len(model.tokenizer(text, truncation=False)["input_ids"]), model.max_seq_length)
             server.save("Authentication decision", content, tmp, "integration")
-            self.assertIn(content, server.search("expired sessions must be rejected", tmp))
+            self.assertIn(content, server.search("expired sessions must be rejected", tmp, view="full"))
             quiet_rebuild(r)
-            self.assertIn(content, server.search("expired sessions must be rejected", tmp))
+            self.assertIn(content, server.search("expired sessions must be rejected", tmp, view="full"))
             # Exercise the actual stdio transport (including the Windows startup workaround),
             # tool registration, async wrappers and metadata after rebuilding.
             async def protocol_check():

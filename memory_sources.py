@@ -404,7 +404,7 @@ class SourceRegistry:
             return {"source": source, "error": error_code(error)}
 
 
-def format_results(results: list[dict]) -> str:
+def format_results(results: list[dict], *, compact: bool = False) -> str:
     sections = []
     for result in results:
         rows = []
@@ -417,6 +417,14 @@ def format_results(results: list[dict]) -> str:
                 entry["truncated"] = doc["truncated"] or len(doc["content"]) > PREVIEW_CHARS
             elif "error" in item:
                 entry["fetch_error"] = item["error"]
+            if compact:
+                # The search excerpt is query-specific. Prefer it to the beginning of a fetched page.
+                excerpt = entry.get("excerpt", "")
+                entry["excerpt"] = excerpt[:700]
+                content = entry.get("content", "")
+                if content:
+                    entry["content"] = content[:500]
+                entry["truncated"] = bool(entry.get("truncated") or len(excerpt) > 700 or len(content) > 500)
             rows.append(entry)
         # JSON preserves data boundaries; provenance and the instruction below also distinguish it from policy.
         sections.append(json.dumps({**result, "results": rows}, ensure_ascii=False))

@@ -21,6 +21,34 @@ Entries live in a Redis Stack vector index (RediSearch, HNSW, cosine). They are 
 `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions), so embedding inference stays local. When external sources are configured, scoped search
 queries and document IDs are sent to those sources.
 
+## Finding and updating a decision
+
+Use ordinary search for a question. The default `compact` view shows the current title,
+revision and relevant passage. An older match leads to the current passage with its own
+source citation. Open the complete entry with `get_memory_history(memory_id, limit=1)`.
+Choose `view="full"` for whole matched notes with historical evidence and longer external
+previews. Both views keep the existing project and external source boundaries.
+
+When you have a decision to save, reuse a relevant note already in context or search using
+the proposed title and `view="save_candidates"`. This read-only view returns up to three
+current, independently addressable notes from the selected project. Read the full candidate
+before choosing a relationship. An unchanged decision needs no save. A changed decision
+uses the observed revision. A distinct decision gets a new note.
+
+```python
+search_project_memory(query="Worker retry policy", view="save_candidates", **scope)
+get_memory_history(memory_id=target_id, limit=1, **scope)
+save_to_project_memory(title="Worker retry policy",
+                       content="Workers retry idempotent jobs twice. This bounds queue latency.",
+                       evidence="docs/worker.md at commit 7ab425c",
+                       relationship="supersedes", related_memory_id=target_id,
+                       expected_revision=observed_revision, **scope)
+```
+
+Put the conclusion and its scope first. Supply a short file, commit or document reference
+in the optional `evidence` field. Evidence belongs to that revision. Include still-applicable
+references on a replacement. Repeating an identical note body leaves its evidence intact.
+
 ## How projects are told apart
 
 With `MEMORY_ROUTES` configured, select memory from **any directory**, without a local checkout.
@@ -666,7 +694,9 @@ because the directory has no route, the error also lists the contexts, so the ag
 with an explicit selection without spending a turn on `memory contexts`.
 Search output is bounded to `MEMORY_MAX_CHARS` (default 3000) characters, shared equally between
 the results, because a small local model pays for every result token in prefill; `--max-chars 0`
-prints everything. `MEMORY_URL` selects the server, `MEMORY_CONTEXT` and `MEMORY_PROJECT` are
+removes the CLI limit. Use `memory search --view full --max-chars 0 QUERY` for full results,
+`memory search --view save_candidates TITLE` to find an update target, and `memory save --evidence REF TITLE`
+to cite a decision. `MEMORY_URL` selects the server, `MEMORY_CONTEXT` and `MEMORY_PROJECT` are
 defaults when no `-c`/`-p` is passed, and `MEMORY_AGENT` names the agent recorded on saved notes.
 Put `bin` on the agent's `PATH` and describe the command in its system prompt. Include the output
 of `memory contexts` there: without it, a small model cannot tell that a question such as "what

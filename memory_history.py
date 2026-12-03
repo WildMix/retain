@@ -24,7 +24,7 @@ FIELDS = ("kind", "project", "content", "heading", "source", "start_line", "end_
           "content_sha", "note_id", "parts", "join_mode", "created", "updated_at",
           "source_modified_at", "agent", "branch", "worktree", "topic_id", "document_id",
           "domain", "memory_id", "revision", "state", "conflicts", "content_digest", "part",
-          "relationship", "related_memory_id", "related_revision")
+          "relationship", "related_memory_id", "related_revision", "evidence")
 
 
 def field(doc, name, default=""):
@@ -213,8 +213,11 @@ def commit_note(r, namespace, title, content, project, chunks, vectors, metadata
                     # Even a no-op must check the watched revision before returning success.
                     pipe.multi()
                     pipe.execute()
-                    return (f'Already remembered as memory {identity(old)} in project "{project}", '
-                            f'revision {old.revision}; no duplicate saved.')
+                    response = (f'Already remembered as memory {identity(old)} in project "{project}", '
+                                f'revision {old.revision}; no duplicate saved.')
+                    if metadata.get("evidence") and metadata["evidence"] != field(old, "evidence"):
+                        response += " Existing evidence is unchanged."
+                    return response
                 note_id = secrets.token_hex(16)
                 memory_id = identity(old) if old else "n-" + note_id
                 revision = int(field(old, "revision", "1")) + 1 if old else 1
@@ -307,7 +310,8 @@ def history(r, namespace, project, memory_id, before_revision=0, limit=5):
 
 
 def relationship_description(doc):
-    details = ""
+    reference = field(doc, "evidence")
+    details = f"Evidence: {reference}\n" if reference else ""
     if field(doc, "relationship"):
         details += (f"Relationship: {doc.relationship} {doc.related_memory_id}, "
                     f"observed revision {doc.related_revision}.\n")

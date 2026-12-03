@@ -59,7 +59,7 @@ class HistoryTests(unittest.TestCase):
         for d in notes:
             vector = [1, 0, 0] if d.state == "historical" else [0, 1, 0]
             self.r.hset(d.id, "embedding", np.array(vector, dtype=np.float32).tobytes())
-        result = server.search("old timeout", str(self.root))
+        result = server.search("old timeout", str(self.root), view="full")
         self.assertIn("1 closest entry", result)
         self.assertIn("revision 1 (historical)", result)
         self.assertIn("Current replacement (revision 2", result)
@@ -67,6 +67,80 @@ class HistoryTests(unittest.TestCase):
         versions = server.history(memory_id, str(self.root))
         self.assertIn("30 seconds", versions)
         self.assertIn("60 seconds", versions)
+
+    def test_compact_historical_hit_displays_only_the_current_passage_and_its_evidence(self):
+        target = self.memory_id(self.save("Cache lifetime was thirty seconds."))
+        server.save("Cache lifetime", "The lease expires after sixty seconds.", str(self.root), "second",
+                    relationship="supersedes", related_memory_id=target, expected_revision=1,
+                    evidence="cache.py@e3b1")
+        for doc in self.all_notes():
+            vector = [1, 0, 0] if doc.state == "historical" else [0, 1, 0]
+            self.r.hset(doc.id, "embedding", np.array(vector, dtype=np.float32).tobytes())
+        result = server.search("thirty seconds", str(self.root))
+        self.assertIn(f"{target}; revision 2 (current)", result)
+        self.assertIn("Matched via revision 1 (historical)", result)
+        self.assertIn("sixty seconds", result)
+        self.assertNotIn("Cache lifetime was thirty seconds", result)
+        self.assertIn("Evidence: cache.py@e3b1", result)
+        before = self.r.hget(store.META_KEY, "revision")
+        duplicate = server.save("Cache lifetime", "The lease expires after sixty seconds.", str(self.root),
+                                "second", evidence="other-reference")
+        self.assertIn("Existing evidence is unchanged", duplicate)
+        self.assertEqual(self.r.hget(store.META_KEY, "revision"), before)
+        quiet_rebuild(self.r)
+        versions = server.history(target, str(self.root))
+        self.assertEqual(versions.count("Evidence: cache.py@e3b1"), 1)
+        self.assertNotIn("other-reference", versions)
+
+    def test_candidate_view_is_current_local_read_only_and_preserves_distinct_ids(self):
+        text = "Every client waits for the storage lock before reading its snapshot. "
+        first = self.memory_id(self.save("Obsolete text."))
+        self.save(text + "Apply the short timeout.", first)
+        second = self.memory_id(self.save(text + "Apply the long timeout."))
+        self.save("An unrelated stable fact.", agent="another-client")
+        path = self.root / "design.md"
+        path.write_text("# Timeout policy\n\nOnly in a document.")
+        quiet_import(self.r, [self.root], self.project)
+        server.save("Timeout policy", "Other project only.", str(self.root / "other"), "agent")
+        rev = self.r.hget(store.META_KEY, "revision")
+        with patch.object(server, "_sources") as external:
+            result = server.search("Timeout policy", str(self.root), view="save_candidates")
+            external.selected.assert_not_called()
+        for value in [first, second, "short timeout", "long timeout"]:
+            self.assertIn(value, result)
+        for value in ["Obsolete text.", "Only in a document", "Other project only", "Also matched"]:
+            self.assertNotIn(value, result)
+        self.assertEqual(self.r.hget(store.META_KEY, "revision"), rev)
+        self.assertIn("No current versioned notes", server.search("q", str(self.root / "empty"),
+                                                                 view="save_candidates"))
+
+    def test_same_title_display_keeps_ids_and_separates_declared_conflicts(self):
+        prefix = "A stable project rule requires all services to keep their jobs in the queue. "
+        first = self.memory_id(self.save(prefix + "Original interpretation."))
+        second = self.memory_id(self.save(prefix + "Another observation."))
+        third = self.memory_id(server.save("Backoff", "Retries back off.", str(self.root), "agent"))
+        compact = server.search("queue", str(self.root))
+        self.assertIn("2 closest entries", compact)
+        self.assertIn("Also matched the same title:", compact)
+        for memory_id in (first, second, third):
+            self.assertIn(memory_id, compact)
+        self.assertIn("3 closest entries", server.search("queue", str(self.root), view="full"))
+        conflict = self.memory_id(self.save(prefix + "Contradictory interpretation.", first,
+                                            relationship="contradicts"))
+        result = server.search("queue", str(self.root))
+        self.assertNotIn("Also matched the same title:", result)
+        self.assertIn("Unresolved conflicts:", result)
+        self.assertTrue(first in result or conflict in result)
+
+    def test_retired_document_is_labeled_and_scoped(self):
+        path = self.root / "retired.md"
+        path.write_text("# Legacy\n\nRetired content.")
+        quiet_import(self.r, [self.root], self.project)
+        path.unlink()
+        quiet_import(self.r, [self.root], self.project)
+        result = server.search("legacy", str(self.root))
+        self.assertIn("(retired)", result)
+        self.assertIn("No current replacement", result)
 
     def test_exact_duplicate_is_idempotent_and_does_not_create_history(self):
         first = self.save("A stable rule.")

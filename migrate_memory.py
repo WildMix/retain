@@ -252,7 +252,7 @@ def rebuilt_records(r, old: Namespace, model) -> list[tuple[str, dict]]:
     fields = ["kind", "source", "heading", "content", "project", "note_id", "parts", "join_mode",
               "created", "updated_at", "source_modified_at", "agent", "branch", "worktree", "start_line", "end_line",
               "memory_id", "revision", "state", "conflicts", "content_digest", "part", "topic_id", "document_id", "domain",
-              "relationship", "related_memory_id", "related_revision"]
+              "relationship", "related_memory_id", "related_revision", "evidence"]
     notes: dict[str, list[tuple[int, dict]]] = {}
     docs: dict[str, list[tuple[str, dict]]] = {}
     for prefix in (old.notes, old.docs):

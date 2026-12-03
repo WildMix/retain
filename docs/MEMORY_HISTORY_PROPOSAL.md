@@ -52,9 +52,13 @@ scope/evidence qualifications without turning a note into a review handoff.
 
 Search uses the existing embeddings, initially retrieves 30 chunks, and groups
 matches into three logical memories. Candidate expansion is bounded at 960 chunks.
-Current and historical records participate in the same search. Historical results
+Compact search can display current notes with identical titles and overlapping passages together.
+Their independent IDs remain available and their stored relationships stay intact. Notes with explicit
+conflicts keep separate slots. Save-candidate search considers only current versioned notes, keeps IDs
+separate and ranks an exact title first within the candidate pool. It never contacts external sources.
+Current and historical records participate in the ordinary search. Historical results
 are explicitly labeled and include their current replacement even if that version
-was outside the similarity results. Retired sources have no current replacement.
+was outside the similarity results. The compact view cites the current matching chunk. The full view also shows the historical text. Retired sources have no current replacement.
 
 Results expose a stable memory ID, revision, status, older-version count and
 unresolved conflict links. `get_memory_history(memory_id, context=..., project=...)`

@@ -116,8 +116,11 @@ def main() -> None:
     search = commands.add_parser("search", help="print the 3 entries most similar to a question")
     search.add_argument("query", nargs="+", help="a focused question; quoting is optional")
     search.add_argument("--max-chars", type=int, default=MAX_CHARS, help=f"output bound, 0 = none (default {MAX_CHARS})")
+    search.add_argument("--view", choices=["compact", "full", "save_candidates"], default="compact",
+                        help="matched passages, complete results, or current notes to check before a save")
     save = commands.add_parser("save", help="save a note; its content is read from stdin")
     save.add_argument("title")
+    save.add_argument("--evidence", help="source reference for this revision, e.g. a file and commit")
     save.add_argument("--relationship", choices=["supersedes", "contradicts"], default="")
     save.add_argument("--related-memory-id", default="")
     save.add_argument("--expected-revision", type=int, default=0)
@@ -134,14 +137,15 @@ def main() -> None:
     try:
         if args.command == "search":
             text = anyio.run(call, "search_project_memory",
-                             {"query": " ".join(args.query), **selection(args.context, args.project)})
+                             {"query": " ".join(args.query), "view": args.view, **selection(args.context, args.project)})
             print(bounded(text, args.max_chars))
         elif args.command == "save":
             content = "" if sys.stdin.isatty() else sys.stdin.read()
             if not content.strip():
                 sys.exit("memory: the note content comes from stdin, e.g. memory save \"Title\" <<'EOF' ... EOF")
             print(anyio.run(call, "save_to_project_memory",
-                            {"title": args.title, "content": content, **selection(args.context, args.project),
+                            {"title": args.title, "content": content, **({"evidence": args.evidence} if args.evidence else {}),
+                             **selection(args.context, args.project),
                              "relationship": args.relationship, "related_memory_id": args.related_memory_id,
                              "expected_revision": args.expected_revision}))
         elif args.command == "history":

@@ -75,7 +75,7 @@ def fixture(args):
     def scope(context, project):
         check(context == SCOPE and project in ('atlas', 'orbit'), 'Wrong fixture scope')
 
-    def search(query, directory, context='', project=''):
+    def search(query, directory, context='', project='', view='compact'):
         scope(context, project)
         topic = 'retries' if re.search(r'\b(retry|retries|delivery|deliveries|backoff)\b', query.lower()) else 'cache'
         return record('search_project_memory', {'query': query, 'context': context, 'project': project},

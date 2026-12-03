@@ -34,6 +34,8 @@ Use the shared `project-memory` MCP server:
   failures, task lists and speculation; never store secrets or raw transcripts.
   Documented decisions can also merit a memory note because synchronization is disabled here.
   Avoid knowingly repeating unchanged knowledge or saving PR/review status changes alone.
+  Lead with the conclusion and scope. Put the strongest source in the optional evidence field.
+  Reuse a known target or search with view="save_candidates" for nearby current notes.
   Agents choose semantic relationships, including to memories saved by other sessions: read the
   complete current note with `get_memory_history(memory_id, limit=1)`, then save with
   `relationship="supersedes"` for an established replacement or `"contradicts"` for an unresolved

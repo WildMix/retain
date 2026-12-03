@@ -77,7 +77,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             result = await server.search_project_memory('topic', self.ctx, workdir='missing',
                                                         context='projects', project='game')
             self.assertEqual(result, 'selected')
-            search.assert_called_once_with('topic', '', 'projects', 'game')
+            search.assert_called_once_with('topic', '', 'projects', 'game', 'compact')
         self.session.check_client_capability.assert_not_called()
 
     async def test_partial_selector_does_not_fall_back_to_directory(self):
@@ -190,11 +190,17 @@ class HttpIntegrationTests(unittest.TestCase):
                                     selection = {'context': 'projects', 'project': project.name} if explicit else {}
                                     saved = await session.call_tool('save_to_project_memory', {
                                         'title': project.name, 'content': f'Only {project.name} owns this decision.',
-                                        **selection})
+                                        'evidence': 'contract.md', **selection})
                                     self.assertFalse(saved.isError, str(saved))
                                     found = await session.call_tool('search_project_memory', {'query': 'decision', **selection})
                                     self.assertFalse(found.isError, str(found))
                                     text = found.content[0].text
+                                    self.assertIn('Evidence: contract.md', text)
+                                    candidate = await session.call_tool('search_project_memory', {
+                                        'query': project.name, 'view': 'save_candidates', **selection})
+                                    self.assertFalse(candidate.isError, str(candidate))
+                                    self.assertIn('Evidence: contract.md', candidate.content[0].text)
+                                    self.assertNotIn('External context', candidate.content[0].text)
                                     self.assertIn(f'Only {project.name}', text)
                                     self.assertNotIn(f'Only {projects[1 - n].name}', text)
                                     if explicit and n == 0:
