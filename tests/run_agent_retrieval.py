@@ -78,7 +78,7 @@ def fixture(args):
     def search(query, directory, context='', project='', view='compact'):
         scope(context, project)
         topic = 'retries' if re.search(r'\b(retry|retries|delivery|deliveries|backoff)\b', query.lower()) else 'cache'
-        return record('search_project_memory', {'query': query, 'context': context, 'project': project},
+        return record('search_project_memory', {'query': query, 'context': context, 'project': project, 'view': view},
                       note(project, topic))
 
     def history(memory_id, directory, context='', project='', before_revision=0, limit=5):

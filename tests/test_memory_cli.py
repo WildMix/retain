@@ -5,7 +5,8 @@ import json
 import io
 import os
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from mcp import types
 
@@ -24,7 +25,7 @@ class BoundedTests(unittest.TestCase):
         self.assertEqual(cli.bounded(text, 1000), text)
         self.assertEqual(cli.bounded(text * 50, 0), text * 50)
 
-    def test_each_entry_keeps_an_equal_share(self):
+    def test_ranked_entries_retain_short_results_within_the_limit(self):
         long, short = '[1] doc A.md:1-2\n' + 'x' * 5000, '[2] doc B.md:3-4\nshort'
         out = cli.bounded(self.result(long, short, long.replace('[1]', '[3]')), 1500)
         header, _, body = out.partition('\n\n')
@@ -32,8 +33,16 @@ class BoundedTests(unittest.TestCase):
         self.assertEqual(header, 'header line\nsync line')
         self.assertEqual([e.split('\n')[0] for e in entries], ['[1] doc A.md:1-2', '[2] doc B.md:3-4', '[3] doc A.md:1-2'])
         self.assertEqual(entries[1], short)
-        self.assertIn('more characters; --max-chars 0', entries[0])
-        self.assertLess(len(out), 1700)
+        self.assertIn('--max-chars 0', out)
+        self.assertGreater(len(entries[0]), len(entries[2]))
+        self.assertLessEqual(len(out), 1500)
+
+
+    def test_internal_markdown_divider_does_not_create_a_result_slot(self):
+        text = self.result('[1] note\nopening' + cli.ENTRY_SEPARATOR + 'same note ' * 45, '[2] note\nhello')
+        out = cli.bounded(text, 220)
+        self.assertIn('[2] note\nhello', out)
+        self.assertLessEqual(len(out), 220)
 
 
 class ContextsTests(unittest.TestCase):
@@ -118,6 +127,9 @@ class FakeSession:
     async def initialize(self):
         pass
 
+    async def list_tools(self):
+        return SimpleNamespace(tools=[])
+
     async def call_tool(self, name, arguments):
         self.calls.append(name)
         text, is_error = self.answers[name]
@@ -146,6 +158,23 @@ class RetryHintTests(unittest.IsolatedAsyncioTestCase):
             await cli.call('save_to_project_memory', {'title': 't', 'content': 'c', 'context': 'reference', 'project': ''})
         self.assertEqual(str(raised.exception), 'This corpus is read-only.')
         self.assertEqual(session.calls, ['save_to_project_memory'])
+
+    async def test_candidate_request_reaches_server_that_advertises_view(self):
+        session = self.session({'search_project_memory': ('Candidate result', False)})
+        schema = {'properties': {'view': {}}}
+        session.list_tools = AsyncMock(return_value=SimpleNamespace(
+            tools=[SimpleNamespace(name='search_project_memory', inputSchema=schema)]))
+        result = await cli.call('search_project_memory', {'query': 'Draft title', 'view': 'save_candidates'})
+        self.assertEqual(result, 'Candidate result')
+        self.assertEqual(session.calls, ['search_project_memory'])
+
+    async def test_old_server_cannot_forward_candidate_drafts_or_discard_evidence(self):
+        session = self.session({})
+        for tool, args in [('search_project_memory', {'query': 'Draft title', 'view': 'save_candidates'}),
+                           ('save_to_project_memory', {'title': 'A', 'content': 'B', 'evidence': 'C'})]:
+            with self.assertRaisesRegex(cli.ToolError, 'Restart the updated server'):
+                await cli.call(tool, args)
+        self.assertEqual(session.calls, [])
 
     async def test_malformed_catalog_keeps_the_original_error(self):
         self.session({'search_project_memory': ('No memory route.', True),

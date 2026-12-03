@@ -417,7 +417,7 @@ def format_results(results: list[dict], *, compact: bool = False) -> str:
                 entry["truncated"] = doc["truncated"] or len(doc["content"]) > PREVIEW_CHARS
             elif "error" in item:
                 entry["fetch_error"] = item["error"]
-            if compact:
+            if compact and (entry.get("excerpt") or entry.get("content")):
                 # The search excerpt is query-specific. Prefer it to the beginning of a fetched page.
                 excerpt = entry.get("excerpt", "")
                 entry["excerpt"] = excerpt[:700]

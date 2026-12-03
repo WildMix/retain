@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from redis.commands.search.query import Query
 
@@ -26,20 +27,25 @@ class Hit:
     def best(self):
         return self.chunks[0]
 
+    @cached_property
+    def trigrams(self):
+        phrases = set()
+        for chunk in self.chunks:
+            if history.field(chunk, "state") == "current":
+                words = re.findall(r"\w+", chunk.content.casefold())
+                phrases.update(zip(words, words[1:], words[2:]))
+        return phrases
+
 
 def passages_overlap(left, right):
-    """Repeated prose on one exact title is a display hint, never a stored relationship."""
-    def trigrams(hit):
-        result = set()
-        for chunk in hit.chunks:
-            if history.field(chunk, "state") != "current":
-                continue
-            words = re.findall(r"\w+", chunk.content.casefold())
-            result.update(zip(words, words[1:], words[2:]))
-        return result
+    """Require repeated phrases across a substantial fraction of the shorter set."""
+    a, b = left.trigrams, right.trigrams
+    shared = len(a & b)
+    return shared >= 5 and shared * 4 >= min(len(a), len(b))
 
-    a, b = trigrams(left), trigrams(right)
-    return len(a & b) >= 5
+
+def normalized_title(value):
+    return " ".join(value.split()).casefold()
 
 
 def select_hits(docs, view, limit, query):
@@ -51,7 +57,8 @@ def select_hits(docs, view, limit, query):
     hits = [Hit(chunks) for chunks in by_id.values()]
     if view == "save_candidates":
         # Exact proposed titles take precedence within the semantic shortlist.
-        hits.sort(key=lambda hit: hit.best.heading.casefold() != query.casefold())
+        proposed = normalized_title(query)
+        hits.sort(key=lambda hit: normalized_title(history.field(hit.best, "heading")) != proposed)
     if view != "compact":
         return hits[:limit]
 
@@ -61,9 +68,9 @@ def select_hits(docs, view, limit, query):
         best = hit.best
         can_group = (best.kind == "note" and history.field(best, "state") == "current"
                      and not json.loads(history.field(best, "conflicts", "[]")))
-        title = best.heading.casefold() if can_group else ""
+        title = normalized_title(history.field(best, "heading")) if can_group else ""
         siblings = by_title.get(title, ())
-        match = next((other for other in siblings if passages_overlap(other, hit)), None)
+        match = next((other for other in siblings if len(other.same_title) < 2 and passages_overlap(other, hit)), None)
         if match:
             match.same_title.append(best)
         elif len(selected) < limit:
@@ -78,26 +85,34 @@ def brief(value, limit):
     return value if len(value) <= limit else value[:limit].rstrip() + "…"
 
 
-def compact(r, namespace, project, hit, vector):
+def compact(r, namespace, project, hit, vector, exact_title=False):
     matched = doc = hit.best
     match_state = history.field(matched, "state", "current")
     status = ""
     if match_state != "current":
         # The globally nearest chunk can be old. Rank only this memory's current
         # chunks to show a relevant, correctly cited passage even outside the shortlist.
-        scope = history.scope(project, matched.memory_id) + " @state:{current}"
-        current = nearest(r, namespace, scope, vector, 1)
+        current = [chunk for chunk in hit.chunks if history.field(chunk, "state") == "current"]
+        if not current:
+            scope = history.scope(project, matched.memory_id) + " @state:{current}"
+            current = nearest(r, namespace, scope, vector, 1)
         if current:
             doc = current[0]
             status = f"\nMatched via revision {matched.revision} ({match_state})."
         else:
-            status = "\nRetired source. No current replacement is recorded."
+            status = "\nNo current replacement is recorded."
     memory_id = history.identity(doc)
     rev = history.field(doc, "revision", "1")
     state = history.field(doc, "state", "current")
     date = history.field(doc, "updated_at")
-    lines = [f"{doc.kind} {doc.heading}  similarity {1 - float(matched.distance):.2f}",
-             f"memory {memory_id}; revision {rev} ({state})" + (f" · {date}" if date else "") + status]
+    attribution = ""
+    if history.field(doc, "agent"):
+        attribution += f" by {doc.agent}"
+    if history.field(doc, "branch"):
+        attribution += f" on branch {doc.branch}"
+    flag = " · exact title" if exact_title else ""
+    lines = [f"{history.field(doc, 'kind')} {history.field(doc, 'heading')}  similarity {1 - float(matched.distance):.2f}{flag}",
+             f"memory {memory_id}; revision {rev} ({state})" + (f" · {date}" if date else "") + attribution + status]
     conflicts = json.loads(history.field(doc, "conflicts", "[]"))
     if conflicts:
         lines.append("Unresolved conflicts: " + ", ".join(conflicts))
@@ -126,9 +141,9 @@ def compact(r, namespace, project, hit, vector):
                          else [matched_line, opening_line])
     else:
         lines.append(passage)
-    for sibling in hit.same_title[:2]:
-        lines.append(f"Also matched the same title: {sibling.memory_id} revision {sibling.revision} "
-                     f"— {brief(sibling.content, 160)}")
-    if len(hit.same_title) > 2:
-        lines.append(f"{len(hit.same_title) - 2} further same-title matches in the shortlist.")
+    for sibling in hit.same_title:
+        sibling_date = history.field(sibling, "updated_at")
+        relative = " (newer)" if date and sibling_date > date else ""
+        lines.append(f"Also matched the same title: {sibling.memory_id} revision {sibling.revision}"
+                     f" · {sibling_date}{relative} — {brief(sibling.content, 260)}")
     return "\n".join(lines)

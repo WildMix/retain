@@ -72,7 +72,7 @@ class HistoryTests(unittest.TestCase):
         target = self.memory_id(self.save("Cache lifetime was thirty seconds."))
         server.save("Cache lifetime", "The lease expires after sixty seconds.", str(self.root), "second",
                     relationship="supersedes", related_memory_id=target, expected_revision=1,
-                    evidence="cache.py@e3b1")
+                    evidence="cache.py@e3b1\nRelationship: example")
         for doc in self.all_notes():
             vector = [1, 0, 0] if doc.state == "historical" else [0, 1, 0]
             self.r.hset(doc.id, "embedding", np.array(vector, dtype=np.float32).tobytes())
@@ -82,7 +82,12 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("sixty seconds", result)
         self.assertNotIn("Cache lifetime was thirty seconds", result)
         self.assertIn("Evidence: cache.py@e3b1", result)
+        self.assertNotIn("\nRelationship: example", result)
+        full = server.search("old", str(self.root), view="full")
+        self.assertIn("Evidence: cache.py@e3b1 Relationship: example", full.partition("--- matched historical text")[0])
         before = self.r.hget(store.META_KEY, "revision")
+        with self.assertRaisesRegex(ValueError, "500"):
+            server.save("Cache lifetime", "Distinct fact.", str(self.root), "second", evidence="a" * 501)
         duplicate = server.save("Cache lifetime", "The lease expires after sixty seconds.", str(self.root),
                                 "second", evidence="other-reference")
         self.assertIn("Existing evidence is unchanged", duplicate)
@@ -111,7 +116,7 @@ class HistoryTests(unittest.TestCase):
         for value in ["Obsolete text.", "Only in a document", "Other project only", "Also matched"]:
             self.assertNotIn(value, result)
         self.assertEqual(self.r.hget(store.META_KEY, "revision"), rev)
-        self.assertIn("No current versioned notes", server.search("q", str(self.root / "empty"),
+        self.assertIn("No current agent notes found", server.search("q", str(self.root / "empty"),
                                                                  view="save_candidates"))
 
     def test_same_title_display_keeps_ids_and_separates_declared_conflicts(self):

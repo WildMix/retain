@@ -211,6 +211,16 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"truncated": true', formatted)
         self.assertNotIn("x" * 4001, formatted)
 
+    def test_compact_preview_keeps_search_excerpt_citation_and_errors(self):
+        result = {"source": "wiki", "results": [{"match": {"id": "p", "excerpt": "s" * 1000},
+                  "document": document(content="p" * 3000)}], "errors": ["timeout"]}
+        result["results"][0]["document"].setdefault("truncated", False)
+        text = sources.format_results([result], compact=True)
+        for value in ["s" * 700, "p" * 500, '"id": "p"', "timeout", '"truncated": true']:
+            self.assertIn(value, text)
+        self.assertNotIn("s" * 701, text)
+        self.assertNotIn("p" * 501, text)
+
     async def test_stdio_contract_uses_only_read_operations_and_closes_process(self):
         calls = self.root / "calls.jsonl"
         fixture = Path(__file__).with_name("source_fixture.py")

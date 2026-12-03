@@ -31,7 +31,8 @@ previews. Both views keep the existing project and external source boundaries.
 
 When you have a decision to save, reuse a relevant note already in context or search using
 the proposed title and `view="save_candidates"`. This read-only view returns up to three
-current, independently addressable notes from the selected project. Read the full candidate
+current, independently addressable notes from the selected project. Exact titles rank first
+within the semantic shortlist. Use ordinary search for a curated source that the new evidence contradicts. Read the full candidate
 before choosing a relationship. An unchanged decision needs no save. A changed decision
 uses the observed revision. A distinct decision gets a new note.
 
@@ -692,8 +693,7 @@ It needs the warm server: a standalone process would load the model on every cal
 Like MCP clients, it works from any directory. When a call without `-c`/`-p` fails, typically
 because the directory has no route, the error also lists the contexts, so the agent can retry
 with an explicit selection without spending a turn on `memory contexts`.
-Search output is bounded to `MEMORY_MAX_CHARS` (default 3000) characters, shared equally between
-the results, because a small local model pays for every result token in prefill; `--max-chars 0`
+Search output is bounded to `MEMORY_MAX_CHARS` (default 3000) characters, with a larger share for higher-ranked results, because a small local model pays for every result token in prefill; `--max-chars 0`
 removes the CLI limit. Use `memory search --view full --max-chars 0 QUERY` for full results,
 `memory search --view save_candidates TITLE` to find an update target, and `memory save --evidence REF TITLE`
 to cite a decision. `MEMORY_URL` selects the server, `MEMORY_CONTEXT` and `MEMORY_PROJECT` are

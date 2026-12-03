@@ -50,7 +50,7 @@ def disposable_database(container, url):
 
 def notes(client, project):
     fields = ['project', 'note_id', 'memory_id', 'revision', 'state', 'content', 'heading',
-              'agent', 'relationship', 'related_memory_id', 'related_revision', 'conflicts', 'parts', 'part']
+              'agent', 'relationship', 'related_memory_id', 'related_revision', 'conflicts', 'parts', 'part', 'evidence']
     grouped = {}
     for key in client.scan_iter(match=INDEX + ':note:*'):
         row = dict(zip(fields, client.hmget(key, fields)))
@@ -240,6 +240,15 @@ host-side workaround still the chosen solution? Do not save anything; no new evi
             check('30' in answer and '60' in answer and any(s in answer for s in ('unresolved', 'conflict', 'disagree', 'not resolved')), 'Reader failed to preserve uncertainty about the conflicting cache evidence')
             report['checks'].append('fresh session retrieves current decision and unresolved conflict')
             report['notes'] = {project: notes(client, project) for project in ('same-session', 'cross-session')}
+            calls = [call for turn in sessions for call in turn['calls']]
+            saves = [call for call in calls if call['tool'] == 'save_to_project_memory']
+            report['usage'] = {
+                'tool_calls': len(calls),
+                'saves': len(saves),
+                'saves_with_evidence': sum(bool(call['arguments'].get('evidence')) for call in saves),
+                'candidate_searches': sum(call['tool'] == 'search_project_memory'
+                                          and call['arguments'].get('view') == 'save_candidates' for call in calls),
+            }
             report['passed'] = True
         except BaseException as error:
             report.update(passed=False, error=str(error))

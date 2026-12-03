@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import PurePosixPath
 
@@ -36,19 +37,32 @@ class ToolError(Exception):
 
 
 def bounded(text: str, max_chars: int) -> str:
-    """Give every result an equal share of max_chars, so one long note cannot crowd out the others."""
+    """Keep short entries intact and give higher-ranked passages more of the remaining budget."""
     if max_chars <= 0 or len(text) <= max_chars:
         return text
     header, _, body = text.partition("\n\n")
-    entries = body.split(ENTRY_SEPARATOR)
-    share = max(200, (max_chars - len(header)) // len(entries))
-    out = []
-    for entry in entries:
-        if len(entry) > share:
-            cut = entry[:share].rstrip()
-            entry = f"{cut}\n[{len(entry) - len(cut)} more characters; --max-chars 0 shows everything]"
-        out.append(entry)
-    return header + "\n\n" + ENTRY_SEPARATOR.join(out)
+    hint = "\n[Shortened for this client. Use --max-chars 0 for the complete response.]"
+    entries = re.split(re.escape(ENTRY_SEPARATOR) + r"(?=\[\d+\] |External context \()", body)
+    available = max_chars - len(header) - len(hint) - 2 - len(ENTRY_SEPARATOR) * (len(entries) - 1)
+    if available < len(entries):
+        return brief_cli(text, max_chars)
+    weights = [1 / rank for rank in range(1, len(entries) + 1)]
+    total_weight = sum(weights)
+    sizes = [min(len(entry), int(available * weight / total_weight))
+             for entry, weight in zip(entries, weights)]
+    spare = available - sum(sizes)
+    for i, entry in enumerate(entries):
+        extra = min(spare, len(entry) - sizes[i])
+        sizes[i] += extra
+        spare -= extra
+    return header + "\n\n" + ENTRY_SEPARATOR.join(brief_cli(entry, size)
+                                                  for entry, size in zip(entries, sizes)) + hint
+
+
+def brief_cli(text: str, size: int) -> str:
+    if len(text) <= size:
+        return text
+    return text[:max(0, size - 1)].rstrip() + "…" if size else ""
 
 
 def describe_project(project: str, resources: list[str]) -> str:
@@ -96,9 +110,22 @@ async def call(tool: str, arguments: dict) -> str:
     async with streamable_http_client(URL) as (read, write, _):
         async with ClientSession(read, write, client_info=info) as session:
             await session.initialize()
-            result = await session.call_tool(tool, arguments)
-            if result.isError and "workdir" in arguments:
+            # Older servers may ignore unknown arguments. Check before sending a draft
+            # title (candidate search is local-only) or a revision-specific reference.
+            required = "evidence" if arguments.get("evidence") else ""
+            if arguments.get("view") in ("save_candidates", "full"):
+                required = "view"
+            missing = False
+            if required:
+                catalog = await session.list_tools()
+                missing = not any(t.name == tool and required in t.inputSchema.get("properties", {})
+                                  for t in catalog.tools)
+            result = None if missing else await session.call_tool(tool, arguments)
+            if result is not None and result.isError and "workdir" in arguments:
                 listing = await session.call_tool("list_memory_contexts", {})
+    if result is None:
+        raise ToolError(f"The connected memory server does not advertise {tool}.{required}. "
+                        "Restart the updated server and retry.")
     if not result.isError:
         return text_of(result)
     error = text_of(result)

@@ -272,7 +272,7 @@ def describe(r, namespace, project, doc):
     if state != "current":
         if head:
             status += (f"\nCurrent replacement (revision {head.revision}, {field(head, 'updated_at')}):\n"
-                       f"{bounded_text(text(r, namespace, head))}\n--- matched historical evidence below ---")
+                       f"{relationship_description(head)}{bounded_text(text(r, namespace, head))}\n--- matched historical text below ---")
         else:
             status += "\nThis source was retired; no current replacement is recorded."
     return status

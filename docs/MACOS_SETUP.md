@@ -141,6 +141,11 @@ Restart the shared process after code or route changes:
 launchctl kickstart -k gui/$(id -u)/local.project-memory.mcp
 ```
 
+After updating the checkout, restart the shared process to load its tool schemas. Open a new
+client session if the displayed tools are cached. The shell client checks support before
+sending a local-only candidate query or a save with an evidence reference.
+
+
 To disable startup without deleting data:
 
 ```sh
