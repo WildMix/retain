@@ -152,26 +152,34 @@ def import_dirs(r, roots: list[Path], project: str, *, literal_roots: tuple[Path
                     "content_sha": hashlib.sha1(text_embedded.encode("utf-8")).hexdigest(),
                     "embedding": vector.tobytes(),
                 }))
-            def replace(pipe):
+            def prepare_replace(_pipe):
+                previous_keys = sorted(r.scan_iter(match=f"{namespace.docs}{fid}:*", count=1000))
+                archives = memory_history.document_revisions(r, namespace, records, previous_keys)
+                return previous_keys, archives
+            def replace(pipe, state):
+                previous_keys, archives = state
                 memory_history.queue_archives(pipe, archives)
-                drop_chunks(r, pipe, namespace, path)
+                if previous_keys:
+                    pipe.delete(*previous_keys)
                 for key, fields in records:
                     pipe.hset(key, mapping=fields)
                 pipe.hset(FILES_KEY, str(path), digest)
-            previous_keys = sorted(r.scan_iter(match=f"{namespace.docs}{fid}:*"))
-            archives = memory_history.document_revisions(r, namespace, records, previous_keys)
-            mutate(r, namespace, replace)
+            mutate(r, namespace, replace, prepare=prepare_replace)
             total_chunks += len(chunks)
             print(f"  imported {path} ({len(chunks)} chunks)")
 
     for src in removed:
-        previous_keys = sorted(r.scan_iter(match=f"{namespace.docs}{file_id(src)}:*"))
-        archives = memory_history.document_revisions(r, namespace, [], previous_keys)
-        def remove(pipe):
+        def prepare_remove(_pipe, source=src):
+            previous_keys = sorted(r.scan_iter(match=f"{namespace.docs}{file_id(source)}:*", count=1000))
+            archives = memory_history.document_revisions(r, namespace, [], previous_keys)
+            return previous_keys, archives
+        def remove(pipe, state, source=src):
+            previous_keys, archives = state
             memory_history.queue_archives(pipe, archives)
-            drop_chunks(r, pipe, namespace, src)
-            pipe.hdel(FILES_KEY, src)
-        mutate(r, namespace, remove)
+            if previous_keys:
+                pipe.delete(*previous_keys)
+            pipe.hdel(FILES_KEY, source)
+        mutate(r, namespace, remove, prepare=prepare_remove)
         print(f"  removed  {src}")
 
     in_project = (r.ft(INDEX_NAME).search(Query(f"@project:{{{tag(project)}}}").paging(0, 0)).total

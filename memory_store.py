@@ -30,11 +30,11 @@ try:  # redis-py >= 6
 except ImportError:  # redis-py 5
     from redis.commands.search.indexDefinition import IndexDefinition, IndexType
 
-REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-INDEX_NAME = os.environ.get("MEMORY_INDEX", "project_memory")
-MODEL_NAME = os.environ.get("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-WSL_DISTRO = os.environ.get("REDIS_WSL_DISTRO", "")
-PROJECT_OVERRIDE = os.environ.get("MEMORY_PROJECT", "")
+REDIS_URL = os.environ.get("RETAIN_REDIS_URL") or os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+INDEX_NAME = os.environ.get("RETAIN_INDEX") or os.environ.get("MEMORY_INDEX", "project_memory")
+MODEL_NAME = os.environ.get("RETAIN_EMBEDDING_MODEL") or os.environ.get("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+WSL_DISTRO = os.environ.get("RETAIN_WSL_DISTRO") or os.environ.get("REDIS_WSL_DISTRO", "")
+PROJECT_OVERRIDE = os.environ.get("RETAIN_PROJECT") or os.environ.get("MEMORY_PROJECT", "")
 
 NOTE_PREFIX = f"{INDEX_NAME}:note:"  # one hash per chunk of a saved note
 DOC_PREFIX = f"{INDEX_NAME}:doc:"    # one hash per chunk of an imported Markdown file
@@ -81,6 +81,7 @@ def namespace_of(r) -> Namespace:
 # --- Redis -------------------------------------------------------------------------------------
 
 _client: redis.Redis | None = None
+_client_lock = threading.Lock()
 _keepalive: subprocess.Popen | None = None
 _keepalive_lock = threading.Lock()
 
@@ -105,14 +106,17 @@ def hold_wsl_open() -> None:
 def connect(timeout: float = 60.0) -> redis.Redis:
     """The shared client, once Redis answers; with REDIS_WSL_DISTRO, waits up to `timeout` seconds for it."""
     global _client
-    if _client is None:
-        _client = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=3)
+    with _client_lock:
+        if _client is None:
+            _client = redis.Redis.from_url(REDIS_URL, decode_responses=True,
+                                           socket_connect_timeout=3, socket_timeout=30)
+        client = _client
     hold_wsl_open()
     deadline = time.monotonic() + (timeout if WSL_DISTRO else 0)
     while True:
         try:
-            _client.ping()
-            return _client
+            client.ping()
+            return client
         except redis.ConnectionError as e:
             if time.monotonic() >= deadline:
                 start = (f"wsl -d {WSL_DISTRO} --cd {_wsl_path(HERE)} -- docker compose up -d" if WSL_DISTRO
@@ -181,7 +185,7 @@ def ensure_index(r, dim: int) -> Namespace:
         return namespace
 
 
-def mutate(r, namespace: Namespace, queue) -> None:
+def mutate(r, namespace: Namespace, queue, *, prepare=None) -> None:
     """Commit one mutation and its revision together; never write into a retired generation."""
     for _ in range(8):
         with r.pipeline(transaction=True) as pipe:
@@ -190,8 +194,12 @@ def mutate(r, namespace: Namespace, queue) -> None:
                 if namespace_of(pipe) != namespace:
                     raise RuntimeError("The memory was rebuilt during this operation; retry it.")
                 check_model(pipe)
+                state = prepare(pipe) if prepare is not None else None
                 pipe.multi()
-                queue(pipe)
+                if prepare is not None:
+                    queue(pipe, state)
+                else:
+                    queue(pipe)
                 pipe.hincrby(META_KEY, "revision", 1)
                 pipe.execute()
                 return

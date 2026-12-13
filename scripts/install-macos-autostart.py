@@ -1,4 +1,4 @@
-"""Install the shared memory server as a macOS sign-in LaunchAgent (no project sync)."""
+"""Install the shared Retain daemon as a macOS sign-in LaunchAgent (no project sync)."""
 from __future__ import annotations
 
 import argparse
@@ -29,7 +29,7 @@ def bootstrap(domain: str, plist: Path) -> None:
 
 def launch_agent(repo: Path, python: Path, docker: str, routes: Path,
                  containers: list[str], context: str, port: int, logs: Path,
-                 sources: Path | None = None) -> dict:
+                 sources: Path | None = None, *, enable_mcp: bool = False) -> dict:
     return {
         "Label": LABEL,
         "ProgramArguments": ["/bin/bash", str(repo / "scripts/start-memory-macos.sh"),
@@ -39,6 +39,7 @@ def launch_agent(repo: Path, python: Path, docker: str, routes: Path,
             "PATH": f"{Path(docker).parent}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "MEMORY_ROUTES": str(routes),
             **({"MEMORY_SOURCES": str(sources)} if sources else {}),
+            **({"RETAIN_ENABLE_MCP": "1"} if enable_mcp else {}),
             "PYTHONUNBUFFERED": "1",
             # Provision the model before installing. Startup must also work offline.
             "HF_HUB_OFFLINE": "1",
@@ -56,7 +57,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--routes", type=Path, default=REPO / "memory_routes.local.json")
     parser.add_argument("--containers", type=Path, default=REPO / "redis-containers.local.json")
-    parser.add_argument("--sources", type=Path, help="Optional external MCP source configuration")
+    parser.add_argument("--sources", type=Path, help="Optional external context source configuration")
+    parser.add_argument("--mcp", action="store_true",
+                        help="Optional feature: also expose the MCP Streamable HTTP endpoint at /mcp")
     parser.add_argument("--docker-context", default="colima")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--dry-run", action="store_true", help="Print the plist without installing it")
@@ -86,7 +89,8 @@ def main():
                    check=True, stdout=subprocess.DEVNULL)
     logs = Path.home() / "Library/Logs/project-memory"
     data = plistlib.dumps(launch_agent(REPO, python, docker, routes, containers,
-                                     args.docker_context, args.port, logs, sources))
+                                     args.docker_context, args.port, logs, sources,
+                                     enable_mcp=args.mcp))
     if args.dry_run:
         print(data.decode(), end="")
         return

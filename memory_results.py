@@ -85,6 +85,12 @@ def brief(value, limit):
     return value if len(value) <= limit else value[:limit].rstrip() + "…"
 
 
+def doc_location(doc) -> str:
+    source = history.field(doc, "source", "unknown")
+    start, end = history.field(doc, "start_line"), history.field(doc, "end_line")
+    return f"{source}:{start}-{end}" if start and end else source
+
+
 def compact(r, namespace, project, hit, vector, exact_title=False):
     matched = doc = hit.best
     match_state = history.field(matched, "state", "current")
@@ -122,7 +128,7 @@ def compact(r, namespace, project, hit, vector, exact_title=False):
         lines.append(f"Also matched the same title: {sibling.memory_id} revision {sibling.revision}"
                      f" · {sibling_date}{relative}")
     if doc.kind == "doc":
-        lines.append(f"{doc.source}:{doc.start_line}-{doc.end_line}")
+        lines.append(doc_location(doc))
     if history.field(doc, "evidence"):
         lines.append("Evidence: " + history.inline_field(doc, "evidence"))
     passage = doc.content.strip()

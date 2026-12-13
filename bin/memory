@@ -1,5 +1,14 @@
 #!/bin/sh
-# Shell entry point of memory_cli.py for agents without MCP; runs it with this checkout's virtualenv.
+# Backward-compatible shell alias for Retain CLI; safely resolves symlinks.
 set -eu
-repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-exec "$repo/.venv/bin/python" "$repo/memory_cli.py" "$@"
+target=$0
+while [ -L "$target" ]; do
+    dir=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd)
+    link=$(readlink "$target")
+    case "$link" in
+        /*) target=$link ;;
+        *) target=$dir/$link ;;
+    esac
+done
+repo=$(CDPATH= cd -- "$(dirname -- "$target")/.." && pwd)
+exec "$repo/.venv/bin/python" "$repo/retain_cli.py" "$@"

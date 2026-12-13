@@ -175,7 +175,7 @@ def document_revisions(r, namespace, incoming, old_keys):
         new_groups.setdefault(identity(doc), []).append((key, values))
     archives = []
     for memory_id in old_groups.keys() | new_groups.keys():
-        old = old_groups.get(memory_id, [])
+        old = sorted(old_groups.get(memory_id, []), key=lambda item: (int(field(item[1], "part", "0")), item[0]))
         new = new_groups.get(memory_id, [])
         previous = max((int(field(doc, "revision", "1")) for _, doc in old), default=0)
         if not previous:
@@ -288,15 +288,16 @@ def bounded_text(value, limit=12000):
 
 
 def history(r, namespace, project, memory_id, before_revision=0, limit=5):
-    if not re.fullmatch(r"[nd]-[A-Za-z0-9._-]{1,128}", memory_id):
-        raise ValueError("Use a memory_id returned by search_project_memory")
-    if not 1 <= limit <= 10 or before_revision < 0:
-        raise ValueError("limit must be 1-10 and before_revision must be nonnegative")
+    if not isinstance(memory_id, str) or not re.fullmatch(r"[nd]-[A-Za-z0-9._-]{1,128}", memory_id):
+        raise ValueError("Use a valid memory_id (for example n-... or d-...) returned by search or save")
+    if type(limit) is not int or type(before_revision) is not int or not 1 <= limit <= 10 or before_revision < 0:
+        raise ValueError("limit must be an integer 1-10 and before_revision must be a nonnegative integer")
     query = scope(project, memory_id)
     if before_revision:
         query += f" @revision:[-inf ({before_revision}]"
     # Fetch one representative per revision, then reconstruct notes by their chunk IDs.
     versions = []
+    revision = 0
     while len(versions) < limit:
         docs = records(r, namespace, query, limit=1, sort="revision")
         if not docs:
@@ -310,8 +311,9 @@ def history(r, namespace, project, memory_id, before_revision=0, limit=5):
         query = scope(project, memory_id) + f" @revision:[-inf ({revision}]"
     if not versions:
         return f'No matching history for memory {memory_id} in project "{project}".'
-    return (f'History of {memory_id} in project "{project}". '
-            f'For older entries pass before_revision={revision}.\n\n' + "\n\n---\n\n".join(versions))
+    pagination = f' For older entries pass before_revision={revision}.' if revision > 1 else ''
+    return (f'History of {memory_id} in project "{project}".{pagination}\n\n'
+            + "\n\n---\n\n".join(versions))
 
 
 def relationship_description(doc):

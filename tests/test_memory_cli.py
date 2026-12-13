@@ -1,19 +1,23 @@
-"""Shell client regressions: output bounds, compact context listing, selector precedence and the
-retry hint after a failed directory-routed call."""
+"""Shell client regressions: output bounds, compact context listing, selector precedence,
+native HTTP client behavior (zero MCP dependency), and smart routing retry hints."""
 import contextlib
-import json
 import io
+import json
 import os
 import unittest
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from mcp import types
+import httpx
 
 import memory_cli as cli
+from retain.cli import HttpBackend, normalize_base_url
 
-CATALOG = json.dumps({'contexts': [
-    {'context': 'reference', 'read_only': True, 'project_required': False, 'projects': ['nova']}]})
+CATALOG = {
+    'ok': True,
+    'contexts': [
+        {'context': 'reference', 'read_only': True, 'project_required': False, 'projects': ['nova']},
+    ],
+}
 
 
 class BoundedTests(unittest.TestCase):
@@ -37,12 +41,16 @@ class BoundedTests(unittest.TestCase):
         self.assertGreater(len(entries[0]), len(entries[2]))
         self.assertLessEqual(len(out), 1500)
 
-
     def test_internal_markdown_divider_does_not_create_a_result_slot(self):
         text = self.result('[1] note\nopening' + cli.ENTRY_SEPARATOR + 'same note ' * 45, '[2] note\nhello')
         out = cli.bounded(text, 220)
         self.assertIn('[2] note\nhello', out)
         self.assertLessEqual(len(out), 220)
+
+    def test_single_block_without_blank_line_still_bounds(self):
+        out = cli.bounded('x' * 200, 50)
+        self.assertLessEqual(len(out), 50)
+        self.assertTrue(out.endswith('…'))
 
 
 class ContextsTests(unittest.TestCase):
@@ -69,118 +77,132 @@ class ContextsTests(unittest.TestCase):
         self.assertEqual(cli.describe_contexts(json.dumps({'contexts': [], 'message': 'pass workdir'})), 'pass workdir')
 
 
+class RecordingBackend:
+    def __init__(self):
+        self.calls = []
+
+    def search(self, query, scope, *, view='compact'):
+        self.calls.append(('search', query, scope, view))
+        return {'ok': True, 'text': 'search ok', 'view': view}
+
+    def save(self, title, content, scope, **kwargs):
+        self.calls.append(('save', title, content, scope, kwargs))
+        return {'ok': True, 'text': 'saved', 'memory_id': 'n-1', 'revision': 1, 'duplicate': False}
+
+    def history(self, memory_id, scope, *, limit=1, before_revision=0):
+        self.calls.append(('history', memory_id, scope, limit, before_revision))
+        return {'ok': True, 'text': 'full note', 'memory_id': memory_id}
+
+    def fetch(self, source, doc_id, scope):
+        self.calls.append(('fetch', source, doc_id, scope))
+        return {'ok': True, 'result': {'source': source, 'document': {'id': doc_id, 'title': 'Doc', 'content': 'Body'}}}
+
+
 class SelectionTests(unittest.TestCase):
     def test_flags_override_environment_and_directory(self):
-        with patch.dict(os.environ, {'MEMORY_CONTEXT': 'projects', 'MEMORY_PROJECT': 'ds4'}):
+        with patch.dict(os.environ, {'MEMORY_CONTEXT': 'projects', 'MEMORY_PROJECT': 'ds4',
+                                     'RETAIN_CONTEXT': '', 'RETAIN_PROJECT': ''}):
             self.assertEqual(cli.selection('reference', ''), {'context': 'reference', 'project': ''})
             self.assertEqual(cli.selection('', ''), {'context': 'projects', 'project': 'ds4'})
 
     def test_directory_routing_without_selectors(self):
-        with patch.dict(os.environ, {'MEMORY_CONTEXT': '', 'MEMORY_PROJECT': ''}):
+        with patch.dict(os.environ, {'MEMORY_CONTEXT': '', 'MEMORY_PROJECT': '',
+                                     'RETAIN_CONTEXT': '', 'RETAIN_PROJECT': ''}):
             self.assertEqual(cli.selection('', ''), {'workdir': os.getcwd()})
 
+    def test_legacy_mcp_url_is_normalized_to_base_url(self):
+        self.assertEqual(normalize_base_url('http://127.0.0.1:8765/mcp'), 'http://127.0.0.1:8765')
+        self.assertEqual(normalize_base_url('http://127.0.0.1:8765/mcp/'), 'http://127.0.0.1:8765')
+        self.assertEqual(normalize_base_url('http://127.0.0.1:8765/'), 'http://127.0.0.1:8765')
+
     def test_save_forwards_explicit_relation_and_read_revision(self):
-        argv = ['memory', 'save', 'Changed decision', '-c', 'projects', '-p', 'sample',
+        backend = RecordingBackend()
+        argv = ['save', 'Changed decision', '-c', 'projects', '-p', 'sample',
                 '--relationship', 'supersedes', '--related-memory-id', 'n-other-author', '--expected-revision', '2']
-        with patch('sys.argv', argv), patch('sys.stdin', io.StringIO('The accepted new behavior.')), \
-                patch.object(cli.anyio, 'run', return_value='saved') as run, contextlib.redirect_stdout(io.StringIO()):
-            cli.main()
-        self.assertEqual(run.call_args.args[1:], ('save_to_project_memory', {
-            'title': 'Changed decision', 'content': 'The accepted new behavior.', 'context': 'projects',
-            'project': 'sample', 'relationship': 'supersedes', 'related_memory_id': 'n-other-author',
-            'expected_revision': 2}))
+        with patch('sys.stdin', io.StringIO('The accepted new behavior.')), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.run(argv, backend=backend), 0)
+        kind, title, content, scope, kwargs = backend.calls[0]
+        self.assertEqual((kind, title, content, scope),
+                         ('save', 'Changed decision', 'The accepted new behavior.', {'context': 'projects', 'project': 'sample'}))
+        self.assertEqual(kwargs['relationship'], 'supersedes')
+        self.assertEqual(kwargs['related_memory_id'], 'n-other-author')
+        self.assertEqual(kwargs['expected_revision'], 2)
 
     def test_candidate_search_and_revision_evidence_are_forwarded(self):
-        for argv, field, value in [
-            (['search', '--view', 'save_candidates', 'queue'], 'view', 'save_candidates'),
-            (['save', 'Queue rule', '--evidence', 'queue.md@abc'], 'evidence', 'queue.md@abc'),
-        ]:
-            with patch('sys.argv', ['memory', *argv]), patch('sys.stdin', io.StringIO('Queue rule.')), \
-                    patch.object(cli.anyio, 'run', return_value='ok') as run, contextlib.redirect_stdout(io.StringIO()):
-                cli.main()
-            self.assertEqual(run.call_args.args[2][field], value)
+        backend = RecordingBackend()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.run(['search', '--view', 'save_candidates', 'queue'], backend=backend), 0)
+        self.assertEqual(backend.calls[-1][3], 'save_candidates')
+        with patch('sys.stdin', io.StringIO('Queue rule.')), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.run(['save', 'Queue rule', '--evidence', 'queue.md@abc'], backend=backend), 0)
+        self.assertEqual(backend.calls[-1][4]['evidence'], 'queue.md@abc')
 
     def test_history_defaults_to_complete_latest_note(self):
-        with patch('sys.argv', ['memory', 'history', 'n-other-author', '-c', 'projects', '-p', 'sample']), \
-                patch.object(cli.anyio, 'run', return_value='full note') as run, contextlib.redirect_stdout(io.StringIO()):
-            cli.main()
-        self.assertEqual(run.call_args.args[1:], ('get_memory_history', {
-            'memory_id': 'n-other-author', 'limit': 1, 'before_revision': 0, 'context': 'projects', 'project': 'sample'}))
+        backend = RecordingBackend()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.run(['history', 'n-other-author', '-c', 'projects', '-p', 'sample'], backend=backend), 0)
+        self.assertEqual(backend.calls[0],
+                         ('history', 'n-other-author', {'context': 'projects', 'project': 'sample'}, 1, 0))
 
 
-@contextlib.asynccontextmanager
-async def fake_transport(url):
-    yield None, None, None
+class HttpRetryHintTests(unittest.TestCase):
+    def backend_with(self, responses):
+        calls = []
 
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append((request.method, request.url.path))
+            status, payload = responses[request.url.path]
+            if isinstance(payload, str):
+                return httpx.Response(status, text=payload)
+            return httpx.Response(status, json=payload)
 
-class FakeSession:
-    """Answers each tool from a table and records the calls; no server or transport."""
-    def __init__(self, answers):
-        self.answers, self.calls = answers, []
+        transport = httpx.MockTransport(handler)
+        backend = HttpBackend('http://127.0.0.1:8765')
+        backend._client = lambda: httpx.Client(base_url='http://127.0.0.1:8765', transport=transport)
+        return backend, calls
 
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def initialize(self):
-        pass
-
-    async def list_tools(self):
-        return SimpleNamespace(tools=[])
-
-    async def call_tool(self, name, arguments):
-        self.calls.append(name)
-        text, is_error = self.answers[name]
-        return types.CallToolResult(content=[types.TextContent(type='text', text=text)], isError=is_error)
-
-
-class RetryHintTests(unittest.IsolatedAsyncioTestCase):
-    def session(self, answers):
-        session = FakeSession(answers)
-        self.enterContext(patch.object(cli, 'streamable_http_client', fake_transport))
-        self.enterContext(patch.object(cli, 'ClientSession', lambda *args, **kwargs: session))
-        return session
-
-    async def test_directory_routed_failure_lists_contexts(self):
-        session = self.session({'search_project_memory': ('No memory route for this directory.', True),
-                                'list_memory_contexts': (CATALOG, False)})
+    def test_directory_routed_failure_lists_contexts(self):
+        backend, calls = self.backend_with({
+            '/v1/search': (400, {'ok': False, 'error': 'No memory route for this directory.'}),
+            '/v1/contexts': (200, CATALOG),
+        })
         with self.assertRaises(cli.ToolError) as raised:
-            await cli.call('search_project_memory', {'query': 'q', 'workdir': '/tmp'})
+            backend.search('q', {'workdir': '/tmp'})
         self.assertEqual(str(raised.exception), 'No memory route for this directory.\n'
                          'Retry with -c <context> -p <project>:\nreference (read-only, -c reference): nova')
-        self.assertEqual(session.calls, ['search_project_memory', 'list_memory_contexts'])
+        self.assertEqual(calls, [('POST', '/v1/search'), ('GET', '/v1/contexts')])
 
-    async def test_explicit_selection_failure_is_left_alone(self):
-        session = self.session({'save_to_project_memory': ('This corpus is read-only.', True)})
+    def test_non_routing_workdir_failure_does_not_clutter_with_contexts(self):
+        backend, calls = self.backend_with({
+            '/v1/notes': (400, {'ok': False, 'error': 'This corpus is read-only.'}),
+            '/v1/contexts': (200, CATALOG),
+        })
         with self.assertRaises(cli.ToolError) as raised:
-            await cli.call('save_to_project_memory', {'title': 't', 'content': 'c', 'context': 'reference', 'project': ''})
+            backend.save('t', 'c', {'workdir': '/tmp'})
         self.assertEqual(str(raised.exception), 'This corpus is read-only.')
-        self.assertEqual(session.calls, ['save_to_project_memory'])
+        self.assertEqual(calls, [('POST', '/v1/notes')])
 
-    async def test_candidate_request_reaches_server_that_advertises_view(self):
-        session = self.session({'search_project_memory': ('Candidate result', False)})
-        schema = {'properties': {'view': {}}}
-        session.list_tools = AsyncMock(return_value=SimpleNamespace(
-            tools=[SimpleNamespace(name='search_project_memory', inputSchema=schema)]))
-        result = await cli.call('search_project_memory', {'query': 'Draft title', 'view': 'save_candidates'})
-        self.assertEqual(result, 'Candidate result')
-        self.assertEqual(session.calls, ['search_project_memory'])
-
-    async def test_old_server_cannot_forward_candidate_drafts_or_discard_evidence(self):
-        session = self.session({})
-        for tool, args in [('search_project_memory', {'query': 'Draft title', 'view': 'save_candidates'}),
-                           ('save_to_project_memory', {'title': 'A', 'content': 'B', 'evidence': 'C'})]:
-            with self.assertRaisesRegex(cli.ToolError, 'Restart the updated server'):
-                await cli.call(tool, args)
-        self.assertEqual(session.calls, [])
-
-    async def test_malformed_catalog_keeps_the_original_error(self):
-        self.session({'search_project_memory': ('No memory route.', True),
-                      'list_memory_contexts': ('not json', False)})
+    def test_explicit_selection_failure_is_left_alone(self):
+        backend, calls = self.backend_with({
+            '/v1/notes': (400, {'ok': False, 'error': 'This corpus is read-only.'}),
+        })
         with self.assertRaises(cli.ToolError) as raised:
-            await cli.call('search_project_memory', {'query': 'q', 'workdir': '/tmp'})
+            backend.save('t', 'c', {'context': 'reference', 'project': ''})
+        self.assertEqual(str(raised.exception), 'This corpus is read-only.')
+        self.assertEqual(calls, [('POST', '/v1/notes')])
+
+    def test_old_server_without_v1_api_reports_clear_upgrade_message(self):
+        backend, _ = self.backend_with({'/v1/search': (404, 'Not Found')})
+        with self.assertRaisesRegex(cli.ToolError, 'Retain HTTP API v1.*--direct'):
+            backend.search('q', {'context': 'projects', 'project': 'demo'})
+
+    def test_malformed_catalog_keeps_the_original_error(self):
+        backend, _ = self.backend_with({
+            '/v1/search': (400, {'ok': False, 'error': 'No memory route.'}),
+            '/v1/contexts': (200, 'not json'),
+        })
+        with self.assertRaises(cli.ToolError) as raised:
+            backend.search('q', {'workdir': '/tmp'})
         self.assertEqual(str(raised.exception), 'No memory route.')
 
 

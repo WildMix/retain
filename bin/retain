@@ -1,0 +1,14 @@
+#!/bin/sh
+# First-class Retain CLI wrapper; safely resolves symlinks (e.g. from /opt/homebrew/bin/retain).
+set -eu
+target=$0
+while [ -L "$target" ]; do
+    dir=$(CDPATH= cd -- "$(dirname -- "$target")" && pwd)
+    link=$(readlink "$target")
+    case "$link" in
+        /*) target=$link ;;
+        *) target=$dir/$link ;;
+    esac
+done
+repo=$(CDPATH= cd -- "$(dirname -- "$target")/.." && pwd)
+exec "$repo/.venv/bin/python" "$repo/retain_cli.py" "$@"

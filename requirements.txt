@@ -1,8 +1,11 @@
-# MCP server (stdio / Streamable HTTP) — official Python SDK; FastMCP API of the 1.x line
-mcp==1.30.0
-# External-source transports and strict source/configuration contracts (also used by MCP).
+# Native Retain HTTP/JSON API server and CLI client (zero MCP requirement for core/CLI/HTTP)
+starlette==1.7.0
+uvicorn==0.54.0
 httpx==0.28.1
 pydantic==2.14.0
+
+# Optional protocol adapter: only needed if you enable `--mcp`, `--protocol mcp-stdio`, or MCP external sources
+mcp==1.30.0
 
 # Redis client with the RediSearch (FT.*) command API
 redis==8.1.0

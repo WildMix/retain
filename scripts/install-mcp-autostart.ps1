@@ -3,6 +3,7 @@
 param(
     [string]$Distro = 'Ubuntu',
     [ValidateRange(1, 65535)][int]$Port = 8765,
+    [switch]$EnableMcp,
     [string]$UserId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 )
 $ErrorActionPreference = 'Stop'
@@ -20,8 +21,9 @@ $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existing -and $existing.Description -notlike 'Project memory MCP:*') {
     throw "The task $taskName already exists and is not owned by this installer."
 }
+$mcpSwitch = if ($EnableMcp) { ' -EnableMcp' } else { '' }
 $taskAction = New-ScheduledTaskAction -Execute $python `
-    -Argument "`"$launcher`" --log `"$launcherLog`" `"$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$worker`" -Distro `"$Distro`" -Port $Port" `
+    -Argument "`"$launcher`" --log `"$launcherLog`" `"$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$worker`" -Distro `"$Distro`" -Port $Port$mcpSwitch" `
     -WorkingDirectory $repo
 $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User $UserId
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $UserId -LogonType Interactive -RunLevel Limited

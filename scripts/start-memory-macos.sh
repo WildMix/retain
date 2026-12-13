@@ -39,4 +39,7 @@ for container in "$@"; do
         exit 1
     fi
 done
-exec "$python" "$repo/mcp_server.py" --transport streamable-http --port "$port"
+if [ "${RETAIN_ENABLE_MCP:-0}" = "1" ]; then
+    exec "$python" "$repo/retain_cli.py" serve --port "$port" --mcp
+fi
+exec "$python" "$repo/retain_cli.py" serve --port "$port"

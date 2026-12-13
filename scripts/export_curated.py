@@ -110,9 +110,29 @@ def main():
     (output / "bundle.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     runtime = output / "runtime"
     runtime.mkdir()
-    for name in ("mcp_server.py", "memory_store.py", "memory_routing.py", "curated_corpus.py",
-                 "import_curated.py", "memory_history.py", "memory_sources.py", "requirements.txt"):
+    for name in (
+        "retain_cli.py",
+        "mcp_server.py",
+        "memory_cli.py",
+        "memory_store.py",
+        "memory_routing.py",
+        "memory_results.py",
+        "curated_corpus.py",
+        "import_curated.py",
+        "memory_history.py",
+        "memory_sources.py",
+        "requirements.txt",
+    ):
         shutil.copyfile(ROOT / name, runtime / name)
+    retain_pkg = runtime / "retain"
+    retain_pkg.mkdir()
+    for path in sorted((ROOT / "retain").glob("*.py")):
+        shutil.copyfile(path, retain_pkg / path.name)
+    (runtime / "bin").mkdir()
+    for binary in ("retain", "memory"):
+        dest = runtime / "bin" / binary
+        shutil.copyfile(ROOT / "bin" / binary, dest)
+        shutil.copymode(ROOT / "bin" / binary, dest)
     (runtime / "scripts").mkdir()
     shutil.copyfile(ROOT / "scripts/provision-models.py", runtime / "scripts/provision-models.py")
     shutil.copyfile(ROOT / "scripts" / "restore_curated.py", output / "restore.py")

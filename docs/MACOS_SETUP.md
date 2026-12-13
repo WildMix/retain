@@ -1,8 +1,12 @@
-# Shared memory on macOS
+# Retain on macOS
 
-Use two independent Redis containers and one native Python MCP process. All clients connect to
-`http://127.0.0.1:8765/mcp`; the embedding model loads once and stays in that process. The databases
-and HTTP endpoint bind only to loopback. Colima supplies Docker on Apple Silicon without a desktop UI.
+Use two independent Redis containers and one native Python **Retain** daemon. By default the daemon
+serves Retain's native HTTP/JSON API on `http://127.0.0.1:8765` for `bin/retain` (CLI) and any HTTP
+client; pass `--mcp` to the autostart installer if you also want the optional MCP Streamable HTTP
+endpoint at `http://127.0.0.1:8765/mcp` (for Claude Code, Codex, Copilot CLI, Antigravity). The
+embedding model loads once and stays warm in that process. Agents or environments that cannot reach a
+local server can also run `bin/retain --direct ...` directly against Redis. The databases and HTTP
+endpoint bind only to loopback. Colima supplies Docker on Apple Silicon without a desktop UI.
 
 Automatic startup is at **user sign-in after boot**, using LaunchAgents. It does not run before login
 or while the Mac is asleep. This matches the former Windows sign-in setup. The MCP agent waits for
@@ -58,24 +62,43 @@ Download and warm the same model used by the exports, then install automatic sta
 colima stop
 brew services start colima
 .venv/bin/python scripts/install-macos-autostart.py --dry-run
-.venv/bin/python scripts/install-macos-autostart.py
+.venv/bin/python scripts/install-macos-autostart.py          # native Retain HTTP API (CLI/HTTP)
+# Or add --mcp to also expose the optional /mcp Streamable HTTP endpoint:
+# .venv/bin/python scripts/install-macos-autostart.py --mcp
 ```
 
 The installer validates routing and existing container names, creates
 `~/Library/LaunchAgents/local.project-memory.mcp.plist`, and starts it immediately. It preserves the
 venv interpreter path, uses an explicit Docker context (`colima` by default), and loads the cached
-model offline at sign-in. Reinstall after moving the checkout or changing the interpreter/port.
+model offline at sign-in. Reinstall after moving the checkout or changing the interpreter/port/flags.
+Pass `--mcp` if you want MCP clients to connect at `/mcp`; omit it to run the native HTTP/JSON API
+only. To use the `retain` CLI from any directory, symlink it into Homebrew's `bin` directory:
+
+```sh
+ln -s "$PWD/bin/retain" /opt/homebrew/bin/retain
+```
 `--docker-context` can select another already-running Docker provider.
 Stopping the manually started VM before registering Colima lets its foreground service own the
 running VM. Wait for Docker to become ready before running the MCP installer.
 
-## Connect clients
+## Connect clients (CLI first, optional MCP)
 
-Register the same HTTP server globally in each client:
+Every agent with shell access can use `retain` directly without MCP configuration:
+
+```sh
+retain status
+retain contexts
+retain search "how are builds executed?" -c work
+retain --direct search "how are builds executed?" -c work   # no local server needed
+```
+
+If you enabled `--mcp` on the daemon, you can also register the optional Streamable HTTP MCP endpoint
+globally in MCP-capable clients:
 
 ```sh
 codex mcp add project-memory --url http://127.0.0.1:8765/mcp
 claude mcp add --transport http --scope user project-memory http://127.0.0.1:8765/mcp
+copilot mcp add --transport http --timeout 120000 project-memory http://127.0.0.1:8765/mcp
 ```
 
 Set `startup_timeout_sec = 60` and `tool_timeout_sec = 120` in Codex's
@@ -83,6 +106,37 @@ Set `startup_timeout_sec = 60` and `tool_timeout_sec = 120` in Codex's
 selectively. Restart existing client sessions after registration. These are the supported
 [Codex HTTP settings](https://learn.chatgpt.com/docs/extend/mcp) and
 [Claude Code user-scope settings](https://code.claude.com/docs/en/mcp).
+
+GitHub Copilot CLI stores the registration in `~/.copilot/mcp-config.json`. It asks before running
+an MCP tool unless the tool is approved for the session or the CLI starts with
+`--allow-tool project-memory`. Copilot Business and Enterprise seats also apply the organization's
+MCP policy. When that policy only allows servers from the organization's MCP registry, Copilot
+connects, then drops the server with `1 MCP server was blocked by policy: 'project-memory'`. Only
+an organization owner can allow it; a Copilot account outside that organization is not affected.
+
+Antigravity (the `agy` CLI and the desktop app) has no registration command. Add the server to
+the `mcpServers` map of its global `~/.gemini/config/mcp_config.json`, preserving other servers:
+
+```json
+{
+  "mcpServers": {
+    "project-memory": { "url": "http://127.0.0.1:8765/mcp" }
+  }
+}
+```
+
+This is the global location and Streamable HTTP `url` key documented by the MCP guide bundled with
+Antigravity 2.23.1. Antigravity CLI 1.4.0 (Homebrew cask `antigravity-cli`) reads the same file:
+after a new `agy` session connects, it caches the server's instructions and three tool definitions
+in `~/.gemini/antigravity-cli/mcp/project-memory/`. In the desktop app, restart it and check
+**Additional Options (...) > MCP Servers**.
+
+Each client reads the memory instructions below from its own global file: `~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md`, `~/.copilot/copilot-instructions.md` (check with `copilot instruction list`)
+and Antigravity's global rules in `~/.gemini/GEMINI.md`. Keep the same block in all four. Copilot
+adds MCP server instructions to its prompt only for allowlisted servers, so its instructions file
+must carry the guidance. Gemini CLI also reads `~/.gemini/GEMINI.md`. In repositories, Copilot
+and Antigravity also read `AGENTS.md`.
 
 Agent instructions require retrieving missing project knowledge, while reusing sufficient facts
 and source references still available in the active conversation. A new prompt or longer session
@@ -129,6 +183,7 @@ curl --fail http://127.0.0.1:8765/health
 docker --context colima ps
 claude mcp list
 codex mcp list
+copilot mcp list
 ```
 
 Logs are in `~/Library/Logs/project-memory/mcp-server.stdout.log` and `mcp-server.stderr.log`.

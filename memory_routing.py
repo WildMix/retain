@@ -168,5 +168,5 @@ class Router:
 
 
 def configured_router() -> Router | None:
-    path = os.environ.get("MEMORY_ROUTES")
+    path = os.environ.get("RETAIN_ROUTES") or os.environ.get("MEMORY_ROUTES")
     return Router(Path(path)) if path else None

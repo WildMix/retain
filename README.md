@@ -1,53 +1,93 @@
-# Project memory over MCP (Redis vector search)
+# Retain — Shared, Versioned Long-Term Memory for Coding Agents
 
-A long-term memory shared by every coding agent on a project. Claude Code, Codex, parallel sessions
-and every git worktree all read and write the same memory. A background synchronizer imports project
-documentation and saved agent context while Claude or Codex is open. Agents search that knowledge
-before starting work and can still save notes explicitly.
+**Retain** is a local-first, protocol-agnostic long-term memory service shared by every coding agent,
+session, and git worktree on your machine. Agents lose context the moment a session closes or you
+switch tools; Retain keeps accepted decisions, constraints, rationale, revision history, and curated
+project docs retrievable in ~1 second from **any** interface.
 
-- **`mcp_server.py`** serves MCP over stdio or a shared local HTTP connection, with these tools:
-  - `list_memory_contexts()` lists configured contexts, their projects, document names and read-only status.
-  - `search_project_memory(query)` returns the 3 entries of the current project most similar to the
-    query, plus live reference material from any configured external MCP sources.
-  - `save_to_project_memory(title, content)` stores a note.
-  - `get_memory_history(memory_id)` reads previous revisions.
-  - `get_context_document(source, id)` reads a longer external source page.
-- **`sync_memory.py`** watches local Claude/Codex clients and synchronizes configured projects on
-  startup, every 15 minutes while a client is open, and once after the last client closes.
-- **`migrate_memory.py`** performs the incremental imports used by the synchronizer and can also be
-  run manually. `--agent-context` includes project-scoped Claude/Codex memories and summaries.
+**Retain is not an MCP-only service.** Its core engine lives behind a clean, protocol-agnostic
+interface:
 
-Entries live in a Redis Stack vector index (RediSearch, HNSW, cosine). They are embedded locally with
-`sentence-transformers/all-MiniLM-L6-v2` (384 dimensions), so embedding inference stays local. When external sources are configured, scoped search
-queries and document IDs are sent to those sources.
+- **Default CLI (`bin/retain`, `python -m retain`)**: works out of the box with zero MCP dependency —
+  even for agents that don't support MCP servers or aren't allowed to connect to local servers:
+  - **Warm daemon mode (default)**: talks to Retain's native HTTP/JSON API (`http://127.0.0.1:8765`, or
+    a Unix domain socket via `--socket`) so the embedding model stays warm in RAM (~1s queries).
+  - **Direct / serverless mode (`--direct` or `RETAIN_DIRECT=1`)**: runs directly in-process against
+    Redis with no local server at all.
+- **Native HTTP/JSON REST API (`retain serve`)**: loopback-only (`127.0.0.1` or `--unix-socket`) with
+  DNS-rebinding Host/Origin protection:
+  - `GET /health`
+  - `GET /v1/contexts`
+  - `POST /v1/search`
+  - `POST /v1/notes`
+  - `GET /v1/history/{memory_id}` / `POST /v1/history`
+  - `POST /v1/sources/fetch`
+- **JSON-RPC 2.0 over stdio (`retain serve --protocol jsonrpc-stdio`)**: newline-delimited RPC pipe
+  for non-MCP tool integrations.
+- **Optional MCP protocol adapter**: opt in with `retain serve --mcp` (mounts Streamable HTTP `/mcp`
+  alongside `/v1/*`) or `retain serve --protocol mcp-stdio` (or the compatibility `mcp_server.py`).
+- **`sync_memory.py`** / **`migrate_memory.py`**: optional incremental Markdown and agent-context
+  importers (`retain import ...`, `retain rebuild`).
+
+Entries live in a Redis Stack vector index (RediSearch `ON HASH`, HNSW, cosine). They are embedded
+locally with `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions), so embedding inference stays
+local. When external sources are configured, scoped search queries and document IDs are sent to those
+sources.
+
+## Quick start (CLI-first)
+
+```sh
+# Start the warm Retain daemon (native HTTP/JSON API only, no MCP required)
+bin/retain serve
+
+# Or optionally enable MCP alongside the native HTTP API:
+bin/retain serve --mcp
+
+# Discover contexts and projects
+bin/retain contexts
+
+# Search, inspect full history, fetch external docs, save a lasting note
+bin/retain search "worker retry policy" -c projects -p game
+bin/retain history n-abc123 -c projects -p game
+bin/retain fetch confluence 12345 -c work
+bin/retain save "Worker retry policy" -m "Workers retry idempotent jobs twice." --evidence "docs/worker.md@7ab425c" -c projects -p game
+
+# No local server allowed? Run directly against Redis:
+bin/retain --direct search "worker retry policy" -c projects -p game
+```
+
+Symlink `bin/retain` into your `PATH` (for example `/opt/homebrew/bin/retain`); the wrapper safely
+resolves symlinks. `bin/memory` remains available as a compatibility alias.
 
 ## Finding and updating a decision
 
 Use ordinary search for a question. The default `compact` view shows the current title,
 revision and relevant passage. An older match leads to the current passage with its own
-source citation. Open the complete entry with `get_memory_history(memory_id, limit=1)`.
-Choose `view="full"` for whole matched notes with historical evidence and longer external
-previews. Both views keep the existing project and external source boundaries.
+source citation. Open the complete entry with `retain history <memory_id>` (or via MCP:
+`get_memory_history(memory_id, limit=1)`). Choose `--view full` for whole matched notes with
+historical evidence and longer external previews. Both views keep the existing project and external
+source boundaries.
 
 When you have a decision to save, reuse a relevant note already in context or search using
-the proposed title and `view="save_candidates"`. This read-only view returns up to three
+the proposed title and `--view save_candidates`. This read-only view returns up to three
 current, independently addressable notes from the selected project. Exact titles rank first
-within the semantic shortlist. Use ordinary search for a curated source that the new evidence contradicts. Read the full candidate
-before choosing a relationship. An unchanged decision needs no save. A changed decision
-uses the observed revision. A distinct decision gets a new note.
+(including an exact-title safeguard beyond the top KNN shortlist). Use ordinary search for a curated
+source that the new evidence contradicts. Read the full candidate before choosing a relationship. An
+unchanged decision needs no save. A changed decision uses the observed revision. A distinct decision
+gets a new note.
 
-```python
-search_project_memory(query="Worker retry policy", view="save_candidates", **scope)
-get_memory_history(memory_id=target_id, limit=1, **scope)
-save_to_project_memory(title="Worker retry policy",
-                       content="Workers retry idempotent jobs twice. This bounds queue latency.",
-                       evidence="docs/worker.md at commit 7ab425c",
-                       relationship="supersedes", related_memory_id=target_id,
-                       expected_revision=observed_revision, **scope)
+```sh
+retain search "Worker retry policy" --view save_candidates -c projects -p game
+retain history <target_id> -c projects -p game
+retain save "Worker retry policy" \
+  -m "Workers retry idempotent jobs twice. This bounds queue latency." \
+  --evidence "docs/worker.md at commit 7ab425c" \
+  --relationship supersedes --related-memory-id <target_id> --expected-revision <observed_revision> \
+  -c projects -p game
 ```
 
 Put the conclusion and its scope first. Supply a short file, commit or document reference
-in the optional `evidence` field. Evidence belongs to that revision. Include still-applicable
+in the optional `--evidence` field. Evidence belongs to that revision. Include still-applicable
 references on a replacement. Repeating an identical note body leaves its evidence intact.
 
 ## How projects are told apart
@@ -113,21 +153,27 @@ would pin every client to one project; use repository-local `project-memory.id` 
 
 | File | Role |
 | --- | --- |
+| `retain/service.py` | Protocol-agnostic core memory engine (`MemoryService`) |
+| `retain/http_api.py` | Native loopback/UDS HTTP/JSON API daemon with DNS-rebinding protection and optional `/mcp` mount |
+| `retain/cli.py`, `retain_cli.py`, `bin/retain` | First-class CLI (daemon HTTP/UDS or standalone `--direct` without a local server) |
+| `retain/stdio_rpc.py` | Protocol-agnostic JSON-RPC 2.0 over stdio transport |
+| `retain/mcp_adapter.py` | Optional MCP protocol adapter (Streamable HTTP and stdio) |
+| `mcp_server.py`, `memory_cli.py`, `bin/memory` | Backward-compatible entrypoints delegating to Retain |
 | `docker-compose.yml` | Redis Stack on `127.0.0.1:6379` (RedisInsight on `:8001`), data in a volume |
-| `requirements.txt` | `mcp`, `redis`, `sentence-transformers` (+ torch), `numpy` |
-| `mcp_server.py` | The MCP server; `--query "..."` runs one search in the terminal |
-| `memory_cli.py`, `bin/memory` | Shell client of the shared HTTP server, for agents without MCP support |
-| `memory_store.py` | Shared by both scripts: settings, Redis connection, index schema, project names, chunking |
+| `requirements.txt` | Core HTTP/CLI/Redis/embedding dependencies (`mcp` is optional for MCP adapters/sources) |
+| `memory_store.py` | Storage layer: settings, Redis connection, index schema, project names, chunking |
+| `memory_history.py`, `memory_results.py`, `memory_routing.py`, `memory_sources.py` | Revision history, ranked result presentation, context routing, optional read-only sources |
 | `migrate_memory.py` | One-off import of existing Markdown; `--rebuild` re-embeds everything |
 | `agent_context.py` | Project-scoped Claude/Codex memory and summary extraction for `--agent-context` |
 | `sync_memory.py` | Lightweight client watcher, active synchronization worker, manual sync and status CLI |
 | `process_lock.py` | OS-backed locks shared by manual imports, rebuilds and background synchronization |
+| `scripts/install-macos-autostart.py`, `scripts/start-memory-macos.sh` | macOS sign-in LaunchAgent for the Retain daemon (pass `--mcp` to opt in to `/mcp`) |
 | `scripts/install-sync-autostart.ps1` | Windows sign-in task for the client watcher |
 | `scripts/remove-memory-hooks.py` | Back up client configuration and remove only the retired memory hooks |
 | `scripts/install-redis-autostart.ps1` | Windows task installer for shared Redis startup at sign-in, or optionally boot |
 | `scripts/keep-redis-running.ps1` | Hidden task worker: start the existing Redis container and keep WSL alive |
-| `scripts/install-mcp-autostart.ps1` | Windows sign-in task installer for the shared HTTP MCP server |
-| `scripts/keep-mcp-running.ps1` | Hidden worker: keep one model loaded, log failures and restart the HTTP process |
+| `scripts/install-mcp-autostart.ps1` | Windows sign-in task installer for the shared Retain daemon (pass `-EnableMcp` for `/mcp`) |
+| `scripts/keep-mcp-running.ps1` | Hidden worker: keep one model loaded, log failures and restart the Retain HTTP process |
 | `scripts/run-hidden.py` | Console-free task launcher; owns the worker process tree and logs startup failures |
 | `sync_projects.example.json` | Template for the local `sync_projects.json` project scope and timing settings |
 | `tests/` | Unit regressions, disposable Redis integration tests, and an optional real-model smoke test |
@@ -274,9 +320,29 @@ tool_timeout_sec = 120
 default_tools_approval_mode = "approve"
 ```
 
+**GitHub Copilot CLI** (written to `~/.copilot/mcp-config.json`):
+
+```sh
+copilot mcp add --transport http --timeout 120000 project-memory http://127.0.0.1:8765/mcp
+```
+
+**Antigravity** (the `agy` CLI or the desktop app): add the server to the `mcpServers` map of
+`~/.gemini/config/mcp_config.json`, preserving any other servers, then start a new session:
+
+```json
+{
+  "mcpServers": {
+    "project-memory": { "url": "http://127.0.0.1:8765/mcp" }
+  }
+}
+```
+
 These settings use the clients' documented Streamable HTTP transport:
 [Codex](https://learn.chatgpt.com/docs/extend/mcp),
-[Claude Code](https://code.claude.com/docs/en/mcp). Restart existing clients to pick up the change;
+[Claude Code](https://code.claude.com/docs/en/mcp),
+[Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers);
+Antigravity's format is described in its bundled MCP guide. Copilot CLI and Antigravity are
+documented with the shared HTTP server only. Restart existing clients to pick up the change;
 old sessions may retain their stdio process until they exit. The tool names and permissions stay the same. The task installer does not rewrite client configuration.
 
 Check the running service after warmup:
@@ -602,13 +668,26 @@ codex exec "Call the search_project_memory tool with the query 'setup check' and
 
 Expected: the same output as check 2. In the Codex TUI, `/mcp` lists the tools.
 
+**4b. Copilot CLI and Antigravity connect.** `copilot mcp get project-memory` shows the
+configuration. To check the connection, make one headless call from `<project>` after
+`copilot login`:
+
+```sh
+copilot -p "Call the project-memory search_project_memory tool with the query 'setup check' and print its output verbatim." --allow-tool project-memory
+```
+
+After an Antigravity CLI (`agy`) session connects, `~/.gemini/antigravity-cli/mcp/project-memory/`
+holds the server's instructions and three tool definitions. In the desktop app, **Additional
+Options (...) > MCP Servers** lists `project-memory` with its three tools.
+
 **5. Saving and searching work end to end.** In an agent session in `<project>`, ask:
 
 > Save a note to the project memory titled "Setup check" with the content "Verifying the memory
 > setup.", then search the project memory for "setup check".
 
 Expected: `Saved note <note id> to the memory of project "<name>".`, and the note as the first
-search result: `note of <date> by claude-code` (or `codex-mcp-client`), with branch and worktree.
+search result: `note of <date> by claude-code` (or `codex-mcp-client`, or the client name another
+agent reports), with branch and worktree.
 Delete the note afterwards (see "Inspecting and maintaining").
 
 **6. Background synchronization is running.** Run `sync_memory.py --status`. While a native Claude
@@ -625,6 +704,7 @@ and the timestamps below. No agent turn should be interrupted for a memory revie
 | A tool answers `Redis is not reachable` | Start Redis (step 1). With Docker in WSL, set `REDIS_WSL_DISTRO` in the server's configuration. |
 | A tool answers `was built with ..., not ...` | The index was built with another embedding model. Set `EMBEDDING_MODEL` back, or run `migrate_memory.py --rebuild`. |
 | Searches show another project, or miss what you saved | Check the project named in the result header and pass the absolute project directory as `workdir`. Check repository-local `project-memory.id` if folder names collide. `MEMORY_PROJECT` is only supported for per-client stdio/CLI. |
+| Copilot CLI: `MCP server was blocked by policy` | A Copilot Business/Enterprise seat applies its organization's MCP policy, such as a registry-only allowlist. An organization owner must allow the server, or use a Copilot account outside that organization. The memory server and other clients are unaffected. |
 | Shared HTTP cannot connect | Check `ProjectMemory-MCP`, `/health` and the stderr log in section 3; allow startup warmup time. Restart clients after changing their transport or restarting the server. |
 | Shared HTTP asks for `workdir` | Select `context` and `project`, or pass an existing absolute project directory. The shared process cannot use its own directory as the client's project. |
 | `No memory route for this directory` | Call `list_memory_contexts`, then select `context` (and `project` when required) to use memory from anywhere. Directory routes remain an optional convenience; see [context selection](CONTEXT_CURATION.md#select-context-from-any-directory). |
@@ -636,8 +716,14 @@ The background job synchronizes project sources. Searching depends on the agent 
 tool's description and the server's instructions tell agents to retrieve missing project knowledge
 and reuse sufficient evidence still available in the active conversation. A guardrail in the project's own instruction files
 makes it stick, because agents read those at the start of every session. Put this in `AGENTS.md`
-(Codex and others) and in `CLAUDE.md` (Claude Code). In `CLAUDE.md`, write the tool names in full:
-`mcp__project-memory__search_project_memory` and `mcp__project-memory__save_to_project_memory`.
+(Codex, Copilot CLI, Antigravity and others) and in `CLAUDE.md` (Claude Code). In `CLAUDE.md`,
+write the tool names in full: `mcp__project-memory__search_project_memory` and
+`mcp__project-memory__save_to_project_memory`.
+
+For guidance in every directory, keep the same block in each client's global instructions:
+`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.copilot/copilot-instructions.md` and
+Antigravity's global rules, `~/.gemini/GEMINI.md`. Copilot CLI includes MCP server instructions in
+its prompt only for allowlisted servers, so its instructions file is what tells it to search.
 
 ```markdown
 # Project memory

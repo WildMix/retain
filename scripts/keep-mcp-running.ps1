@@ -1,10 +1,10 @@
-# Hidden sign-in worker: one HTTP server/model for all local MCP clients.
+# Hidden sign-in worker: one warm Retain HTTP daemon/model for CLI, HTTP, and optional MCP clients.
 [CmdletBinding()]
-param([string]$Distro = 'Ubuntu', [ValidateRange(1, 65535)][int]$Port = 8765)
+param([string]$Distro = 'Ubuntu', [ValidateRange(1, 65535)][int]$Port = 8765, [switch]$EnableMcp)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $repo '.venv\Scripts\pythonw.exe'
-$server = Join-Path $repo 'mcp_server.py'
+$server = Join-Path $repo 'retain_cli.py'
 if (-not (Test-Path -LiteralPath $python)) { throw "Install the virtual environment first: $python" }
 $logDirectory = Join-Path $env:LOCALAPPDATA 'project-memory'
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
@@ -24,10 +24,11 @@ while ($true) {
     }
     $process = $null
     try {
-        Add-Content -LiteralPath $logPath -Value "$(Get-Date -Format o) Starting shared MCP on 127.0.0.1:$Port"
+        $mcpFlag = if ($EnableMcp) { ' --mcp' } else { '' }
+        Add-Content -LiteralPath $logPath -Value "$(Get-Date -Format o) Starting Retain daemon on 127.0.0.1:$Port$mcpFlag"
         # pythonw allocates no console, including during restarts. Explicit output handles
         # retain diagnostics; stdin has no pending read (important for scipy on Windows).
-        $process = Start-Process -FilePath $python -ArgumentList "-u `"$server`" --transport streamable-http --port $Port --parent-pid $PID" `
+        $process = Start-Process -FilePath $python -ArgumentList "-u `"$server`" serve --port $Port --parent-pid $PID$mcpFlag" `
             -WorkingDirectory $repo -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
         # Retain the handle so Windows PowerShell can read ExitCode after the launcher exits.

@@ -16,13 +16,16 @@ class MacStartupConfigurationTests(unittest.TestCase):
         spec.loader.exec_module(installer)
         self.installer = installer
 
-    def test_optional_sources_are_passed_without_credentials(self):
+    def test_optional_sources_and_mcp_are_passed_without_credentials(self):
         installer = self.installer
         args = (Path("/repo"), Path("/venv/python"), "/bin/docker", Path("/routes"),
                 ["memory-db"], "colima", 8765, Path("/logs"))
-        self.assertNotIn("MEMORY_SOURCES", installer.launch_agent(*args)["EnvironmentVariables"])
-        env = installer.launch_agent(*args, sources=Path("/private/sources.json"))["EnvironmentVariables"]
+        default_env = installer.launch_agent(*args)["EnvironmentVariables"]
+        self.assertNotIn("MEMORY_SOURCES", default_env)
+        self.assertNotIn("RETAIN_ENABLE_MCP", default_env)
+        env = installer.launch_agent(*args, sources=Path("/private/sources.json"), enable_mcp=True)["EnvironmentVariables"]
         self.assertEqual(env["MEMORY_SOURCES"], "/private/sources.json")
+        self.assertEqual(env["RETAIN_ENABLE_MCP"], "1")
         self.assertNotIn("CONFLUENCE_API_TOKEN", env)
 
     def test_bootstrap_retries_unloading_job_but_not_other_errors(self):
@@ -77,8 +80,14 @@ esac
         self.assertIn("--context colima start work-db personal-db", calls)
         for name in ("work-db", "personal-db"):
             self.assertIn(f"--context colima exec {name} redis-cli ping", calls)
-        self.assertIn(f"PYTHON:{self.root}/repo with spaces/mcp_server.py", calls)
-        self.assertEqual(calls[-3:], ["PYTHON:streamable-http", "PYTHON:--port", "PYTHON:8765"])
+        self.assertIn(f"PYTHON:{self.root}/repo with spaces/retain_cli.py", calls)
+        self.assertEqual(calls[-3:], ["PYTHON:serve", "PYTHON:--port", "PYTHON:8765"])
+
+    def test_opt_in_mcp_flag_is_forwarded_when_enabled(self):
+        self.env["RETAIN_ENABLE_MCP"] = "1"
+        self.assertEqual(self.run_launcher().returncode, 0)
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(calls[-4:], ["PYTHON:serve", "PYTHON:--port", "PYTHON:8765", "PYTHON:--mcp"])
 
     def test_missing_docker_exits_for_launchd_retry_without_loading_model(self):
         self.env["DOCKER_READY"] = "0"
